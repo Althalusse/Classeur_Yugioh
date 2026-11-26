@@ -1361,6 +1361,35 @@ pub async fn wikitext_page(
     Ok(reponse.parse.map(|c| c.wikitext).filter(|w| !w.is_empty()))
 }
 
+/// HTML rendu d'une page, redirections suivies : ce que le lecteur voit,
+/// tableaux générés compris — les tirages d'une carte, que le wikitext de sa
+/// fiche ne porte pas (2026-11-26, recherche d'un set par son code).
+pub async fn html_page(
+    client: &crate::http::ClientHttp,
+    titre: &str,
+) -> crate::error::Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Reponse {
+        #[serde(default)]
+        parse: Option<Contenu>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Contenu {
+        #[serde(default)]
+        text: String,
+    }
+    let url = super::url_api(&[
+        ("action", "parse"),
+        ("page", titre),
+        ("prop", "text"),
+        ("redirects", "1"),
+        ("disableeditsection", "1"),
+        ("disablelimitreport", "1"),
+    ]);
+    let reponse: Reponse = client.get_json(&url).await?;
+    Ok(reponse.parse.map(|c| c.text).filter(|t| !t.is_empty()))
+}
+
 /// Titres candidats de la page « Set Card Lists » d'un set.
 ///
 /// Portage de `_titres_set_list`. L'ordre est celui d'un essai : la page TCG de

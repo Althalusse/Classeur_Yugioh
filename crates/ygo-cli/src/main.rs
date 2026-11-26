@@ -156,6 +156,9 @@ async fn executer() -> anyhow::Result<bool> {
         "sets-hors-base" => {
             cmd_sets_hors_base(&cible.context("chemin de l'installation attendu")?).await
         }
+        "sets-yugipedia" => {
+            cmd_sets_yugipedia(&cible.context("chemin de l'installation attendu")?, reste).await
+        }
         "anomalies" => cmd_anomalies(&cible.context("chemin de l'installation attendu")?, reste),
         "images" => cmd_images(&cible.context("chemin de l'installation attendu")?, reste).await,
         "importer" => {
@@ -273,6 +276,13 @@ USAGE
                                    ÉCRIT (après une copie dans backups/avant_controle_…)
   ygo-cli sets-hors-base <installation>  recalcule bdd/sets_hors_base.json : les sets
                                    sortis après le gel de YGOJSON, proposés via YGOPRODeck
+  ygo-cli sets-yugipedia <installation> [code ou nom du set]  sans argument, les sets
+                                   OCG retenus d'après Yugipedia ; avec le code (YAC1) ou le
+                                   nom anglais d'un set OCG absent de la base et d'YGOPRODeck,
+                                   cherche sa Set list OCG-JP et le retient — puis
+                                   `creer <installation> CODE`
+        [--chronologie]               relève d'abord les sets OCG récents de la chronologie
+                                   Yugipedia (page gardée une semaine en cache)
   ygo-cli doublons <installation>  retire les lignes insérées à tort par la passe artworks
         [--corriger]                  supprime — sans lui, rien n'est modifié
         [--classeur CODE]             se limite à un classeur
@@ -936,8 +946,87 @@ fn cmd_raretes(installation: &Path, args: &[String]) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// `controle` — le bouton « Contrôle complet » des Options, en ligne de
-/// commande ([`ygo_app::controle::complet`]). Il écrit, après sauvegarde.
+/// `sets-yugipedia` — sans nom, les sets OCG retenus d'après Yugipedia
+/// (`bdd/sets_yugipedia.json`) ; avec un nom, cherche sa Set list OCG-JP et le
+/// retient ([`ygo_app::sets_yugipedia::chercher`]). `--chronologie` relève
+/// d'abord les sets OCG récents de la chronologie Yugipedia
+/// ([`ygo_app::sets_yugipedia::actualiser`]), comme l'écran « Nouveau
+/// classeur ». Le classeur se crée ensuite par `creer`, comme un autre.
+async fn cmd_sets_yugipedia(installation: &Path, args: &[String]) -> anyhow::Result<bool> {
+    use ygo_app::sets_yugipedia::{self, Recherche};
+
+    const CHRONOLOGIE: &str = "--chronologie";
+    let paths = Paths::depuis_racine(installation);
+    let chronologie = args.iter().skip(1).any(|a| a == CHRONOLOGIE);
+    let nom = args
+        .iter()
+        .skip(1)
+        .filter(|a| *a != CHRONOLOGIE)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let nom = nom.trim();
+    let mut ok = true;
+    if chronologie {
+        ygo_sources::cache::activer(&paths.cache_http());
+        let client = ygo_sources::ClientHttp::new()?;
+        let proposes: std::collections::HashSet<String> =
+            ygo_app::selecteur::lister(&paths, false)?
+                .into_iter()
+                .filter(|s| !s.via_yugipedia)
+                .map(|s| s.code)
+                .collect();
+        let nouveaux = sets_yugipedia::actualiser(&paths, &client, &proposes).await?;
+        println!(
+            "Chronologie Yugipedia : {} set(s) OCG récent(s) retenu(s).",
+            nouveaux.len()
+        );
+        for s in &nouveaux {
+            println!("  + {:<9} {:>4} numéros  {}", s.code, s.nb_cartes, s.nom);
+        }
+        println!();
+    }
+    if !nom.is_empty() {
+        ygo_sources::cache::activer(&paths.cache_http());
+        let client = ygo_sources::ClientHttp::new()?;
+        match sets_yugipedia::chercher(&paths, &client, nom).await? {
+            Recherche::Trouve(s) => {
+                println!(
+                    "Trouvé : {}  {}  ({} numéros) — {}",
+                    s.code, s.nom, s.nb_cartes, s.page
+                );
+                println!("→ ygo-cli creer {} {}", installation.display(), s.code);
+            }
+            Recherche::DejaDansLaBase(code) => {
+                println!("« {code} » est déjà proposé par la base : rien n'est retenu.");
+            }
+            Recherche::PageIntrouvable => {
+                println!("Rien sur Yugipedia pour « {nom} » : ni set OCG à ce code, ni Set list OCG-JP à ce nom.");
+                ok = false;
+            }
+            Recherche::Plusieurs(noms) => {
+                println!("Plusieurs sets commencent ainsi sur Yugipedia — nom exact attendu :");
+                for n in &noms {
+                    println!("  {n}");
+                }
+                ok = false;
+            }
+            Recherche::SansNumero(titre) => {
+                println!("{titre} : aucun numéro japonais exploitable.");
+                ok = false;
+            }
+        }
+        println!();
+    }
+    let sets = sets_yugipedia::lire(&paths);
+    println!("{} set(s) OCG retenu(s) d'après Yugipedia :", sets.len());
+    for s in &sets {
+        println!("  {:<9} {:>4} numéros  {}", s.code, s.nb_cartes, s.nom);
+    }
+    println!("→ {}", sets_yugipedia::chemin(&paths).display());
+    Ok(ok)
+}
+
 /// `sets-hors-base` — recalcule `bdd/sets_hors_base.json` et l'affiche : les
 /// sets que YGOPRODeck connaît et que la base, figée, n'a pas.
 async fn cmd_sets_hors_base(installation: &Path) -> anyhow::Result<bool> {
@@ -960,6 +1049,8 @@ async fn cmd_sets_hors_base(installation: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// `controle` — le bouton « Contrôle complet » des Options, en ligne de
+/// commande ([`ygo_app::controle::complet`]). Il écrit, après sauvegarde.
 async fn cmd_controle(installation: &Path) -> anyhow::Result<bool> {
     let paths = Paths::depuis_racine(installation);
     ygo_sources::cache::activer(&paths.cache_http());
@@ -3055,6 +3146,8 @@ async fn cmd_creer(installation: &Path, code: &str, args: &[String]) -> anyhow::
                     creation::Source::Api => "YGOPRODeck",
                     creation::Source::LocalApresEchecApi =>
                         "cardinfo.db — APRÈS ÉCHEC de YGOPRODeck, données possiblement partielles",
+                    creation::Source::Yugipedia =>
+                        "Set list Yugipedia — set OCG absent de la base et d'YGOPRODeck",
                 }
             );
             match artworks {

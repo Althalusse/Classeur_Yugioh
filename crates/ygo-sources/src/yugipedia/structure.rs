@@ -317,18 +317,43 @@ pub fn choisir_page<'a>(titres: &'a [String], langue: &str) -> Option<&'a str> {
     titres.first().map(String::as_str)
 }
 
-/// Les pages « Set Card Lists » d'un **paquet bonus** : celui que Konami
-/// vend avec un booster OCG, sous le même préfixe, numéroté à part
-/// (`CORI-JPS10`, `ROTD-JPS01`). « +1 Bonus Pack » de Rise of the Duelist à
-/// Alliance Insight (2020–2025), « +1 Expansion Pack » depuis Immortal Phoenix.
-pub const PAGES_COMPLEMENTAIRES: [&str; 2] = [" +1 Bonus Pack", " +1 Expansion Pack"];
+/// La région d'une page de **paquet bonus** — celui que Konami vend avec un
+/// booster OCG, sous le même préfixe, numéroté à part (`CORI-JPS10`,
+/// `ROTD-JPS01`, `BLZD-JPS01`) —, si `titre` en est une pour le set dont les
+/// pages commencent par `debut` (« Set Card Lists:Chaos Origins ») — fonction
+/// **pure**.
+///
+/// # Tout « +1 … Pack » — 2026-11-26
+///
+/// Le nom du paquet change d'un booster à l'autre : « +1 Bonus Pack » de Rise
+/// of the Duelist à Alliance Insight (2020–2025), « +1 Assist Pack » pour
+/// Blazing Dominion (2026-01), « +1 Expansion Pack » depuis Chaos Origins. Une
+/// liste écrite en dur ignorait « Assist » : les vingt numéros `BLZD-JPS01` à
+/// `BLZD-JPS20`, absents de la base, n'étaient jamais repris. Toute page
+/// « `<set> +1 … Pack (<région>)` » en est un désormais.
+///
+/// ```
+/// use ygo_sources::yugipedia::structure::region_de_paquet_bonus;
+/// let debut = "Set Card Lists:Blazing Dominion";
+/// assert_eq!(
+///     region_de_paquet_bonus("Set Card Lists:Blazing Dominion +1 Assist Pack (OCG-JP)", debut),
+///     Some("OCG-JP")
+/// );
+/// assert_eq!(region_de_paquet_bonus("Set Card Lists:Blazing Dominion (OCG-JP)", debut), None);
+/// ```
+#[must_use]
+pub fn region_de_paquet_bonus<'a>(titre: &'a str, debut: &str) -> Option<&'a str> {
+    let reste = titre.strip_prefix(debut)?.strip_prefix(" +1 ")?;
+    let (paquet, region) = reste.rsplit_once(" (")?;
+    let region = region.strip_suffix(')')?;
+    (paquet.ends_with("Pack") && !paquet.contains(['(', ')']) && !region.is_empty())
+        .then_some(region)
+}
 
 /// Le titre est-il celui d'un paquet bonus de `nom_set` ?
 #[must_use]
 pub fn est_page_complementaire(titre: &str, nom_set: &str) -> bool {
-    PAGES_COMPLEMENTAIRES
-        .iter()
-        .any(|s| titre.starts_with(&format!("Set Card Lists:{nom_set}{s} (")))
+    region_de_paquet_bonus(titre, &format!("Set Card Lists:{nom_set}")).is_some()
 }
 
 /// La page **du set lui-même**, jamais celle de son paquet bonus.
@@ -389,6 +414,14 @@ pub fn choisir_page_du_set<'a>(
 ///     pages_complementaires(&titres, "Chaos Origins", "Set Card Lists:Chaos Origins (OCG-JP)"),
 ///     vec!["Set Card Lists:Chaos Origins +1 Expansion Pack (OCG-JP)".to_owned()]
 /// );
+/// let blzd = vec![
+///     "Set Card Lists:Blazing Dominion (OCG-JP)".to_owned(),
+///     "Set Card Lists:Blazing Dominion +1 Assist Pack (OCG-JP)".to_owned(),
+/// ];
+/// assert_eq!(
+///     pages_complementaires(&blzd, "Blazing Dominion", "Set Card Lists:Blazing Dominion (OCG-JP)"),
+///     vec!["Set Card Lists:Blazing Dominion +1 Assist Pack (OCG-JP)".to_owned()]
+/// );
 /// ```
 #[must_use]
 pub fn pages_complementaires(
@@ -400,10 +433,11 @@ pub fn pages_complementaires(
         return Vec::new();
     };
     let region = region.trim_end_matches(')');
-    PAGES_COMPLEMENTAIRES
+    let debut = format!("Set Card Lists:{nom_set}");
+    titres
         .iter()
-        .map(|s| format!("Set Card Lists:{nom_set}{s} ({region})"))
-        .filter(|t| titres.contains(t))
+        .filter(|t| region_de_paquet_bonus(t, &debut) == Some(region))
+        .cloned()
         .collect()
 }
 

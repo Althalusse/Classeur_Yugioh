@@ -47,6 +47,15 @@ pub const DUREE_YUGIPEDIA: Duration = Duration::from_secs(30 * 24 * 3600);
 /// celle de leur cache serveur (« cached for 2 days »).
 pub const DUREE_YGOPRODECK: Duration = Duration::from_secs(2 * 24 * 3600);
 
+/// Durée de vie de la page « Set chronology » de Yugipedia — une semaine.
+///
+/// Les sets annoncés s'y ajoutent au fil des semaines, et c'est par elle que
+/// les sets OCG récents absents de la base sont proposés d'office
+/// ([`crate::yugipedia::chronologie`]). Trente jours les feraient attendre un
+/// mois ; une semaine, c'est au plus une requête par semaine pour une page —
+/// choix validé par l'utilisateur le 2026-11-26.
+pub const DUREE_CHRONOLOGIE: Duration = Duration::from_secs(7 * 24 * 3600);
+
 /// Combien de temps une adresse introuvable n'est pas redemandée.
 pub const DUREE_ECHEC: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -58,9 +67,12 @@ pub const STATUTS_INTROUVABLES: [u16; 2] = [404, 410];
 /// Fonction **pure**.
 ///
 /// ```
-/// use ygo_sources::cache::{duree_de_cache, DUREE_YGOPRODECK, DUREE_YUGIPEDIA};
+/// use ygo_sources::cache::{duree_de_cache, DUREE_CHRONOLOGIE, DUREE_YGOPRODECK, DUREE_YUGIPEDIA};
 /// let api = "https://yugipedia.com/api.php?action=parse&page=X";
 /// assert_eq!(duree_de_cache(api), Some(DUREE_YUGIPEDIA));
+/// // La chronologie des sets se relit chaque semaine.
+/// let chronologie = "https://yugipedia.com/api.php?format=json&action=parse&page=Set%20chronology&prop=text";
+/// assert_eq!(duree_de_cache(chronologie), Some(DUREE_CHRONOLOGIE));
 /// let sets = "https://db.ygoprodeck.com/api/v7/cardsets.php";
 /// assert_eq!(duree_de_cache(sets), Some(DUREE_YGOPRODECK));
 /// let set = "https://db.ygoprodeck.com/api/v7/cardinfo.php?cardset=Rarity%20Collection%205";
@@ -87,6 +99,9 @@ pub fn duree_de_cache(url: &str) -> Option<Duration> {
         // la veille.
         if chemin.contains("prop=imageinfo") {
             return None;
+        }
+        if chemin.contains("page=set%20chronology") {
+            return Some(DUREE_CHRONOLOGIE);
         }
         return Some(DUREE_YUGIPEDIA);
     }

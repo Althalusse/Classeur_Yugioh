@@ -36,6 +36,14 @@
 //!
 //! Les lignes naissent non possédées. La passe artworks qui suit leur pose
 //! ensuite les images Yugipedia de leurs tirages, comme aux autres.
+//!
+//! # Un classeur entier — 2026-11-26
+//!
+//! [`remplir`] applique la même règle à un classeur **vide** : chaque numéro
+//! de la Set list y est absent, chacun est ajouté. C'est ainsi que se bâtit un
+//! set OCG que ni la base ni YGOPRODeck ne connaissent
+//! (cf. [`crate::sets_yugipedia`]) : rééditions retrouvées dans la base,
+//! cartes nouvelles faites de leur fiche Yugipedia.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -583,8 +591,6 @@ pub async fn completer(
     raretes: &Priorites,
     ecrire: bool,
 ) -> Result<Issue> {
-    use ygo_sources::yugipedia::{self, artwork};
-
     // Lecture du classeur, connexion refermée avant le réseau.
     let (inventaire, set_name, presents) = {
         let conn = Connection::open(paths.classeur_db(code))?;
@@ -594,22 +600,91 @@ pub async fn completer(
     let (Some(premiere), false) = (inventaire.first(), set_name.is_empty()) else {
         return Ok(Issue::ClasseurVide);
     };
-    let code_reference = premiere.set_code.clone();
-    let langue = artwork::langue_set_code(&code_reference);
+    let cible = Cible {
+        code,
+        set_name: &set_name,
+        code_reference: &premiere.set_code,
+    };
+    completer_depuis(
+        paths,
+        client,
+        &cible,
+        &inventaire,
+        &presents,
+        raretes,
+        ecrire,
+    )
+    .await
+}
 
-    let Some(entrees) = lire_set_list_du_set(client, &set_name, &langue, code).await? else {
+/// Remplit un classeur **vide** d'après la Set list de son set : chaque
+/// numéro y est absent, chacun est ajouté — la création d'un set que la base
+/// n'a pas (cf. [`crate::sets_yugipedia`], 2026-11-26).
+///
+/// `code` est celui du classeur, `YAC1-JP` : il donne la région de la page
+/// et le préfixe des numéros retenus. `set_name` est le nom du set tel que
+/// Yugipedia l'écrit ; c'est lui que portent les lignes.
+///
+/// # Errors
+///
+/// Comme [`completer`].
+pub async fn remplir(
+    paths: &Paths,
+    client: &ygo_sources::ClientHttp,
+    code: &str,
+    set_name: &str,
+    raretes: &Priorites,
+) -> Result<Issue> {
+    let cible = Cible {
+        code,
+        set_name,
+        code_reference: code,
+    };
+    completer_depuis(paths, client, &cible, &[], &HashSet::new(), raretes, true).await
+}
+
+/// Le classeur que [`completer_depuis`] complète.
+struct Cible<'a> {
+    /// Code du classeur — son dossier.
+    code: &'a str,
+    /// Nom du set, tel que Yugipedia l'écrit.
+    set_name: &'a str,
+    /// Un numéro du classeur, ou son code : la région et le préfixe des
+    /// numéros s'y lisent.
+    code_reference: &'a str,
+}
+
+/// Le cœur de [`completer`] et de [`remplir`] : la Set list lue, les numéros
+/// absents décidés, écrits si `ecrire`, puis complétés et illustrés.
+async fn completer_depuis(
+    paths: &Paths,
+    client: &ygo_sources::ClientHttp,
+    cible: &Cible<'_>,
+    inventaire: &[crate::artworks::LigneInventaire],
+    presents: &HashSet<String>,
+    raretes: &Priorites,
+    ecrire: bool,
+) -> Result<Issue> {
+    use ygo_sources::yugipedia::{self, artwork};
+
+    let Cible {
+        code,
+        set_name,
+        code_reference,
+    } = *cible;
+    let langue = artwork::langue_set_code(code_reference);
+
+    let Some(entrees) = lire_set_list_du_set(client, set_name, &langue, code).await? else {
         return Ok(Issue::PageIntrouvable);
     };
 
-    let manquants = absents(&entrees, &presents, &prefixe_numero(&code_reference));
+    let manquants = absents(&entrees, presents, &prefixe_numero(code_reference));
     let mut bilan = Bilan {
         absents: manquants.len(),
         // Lu sur l'inventaire d'avant l'écriture : les numéros ajoutés ici
         // n'en font pas partie, la passe qui suit leur ajout s'en occupe.
         illustrations_a_reprendre: crate::artworks::illustrations_a_reprendre(
-            &inventaire,
-            &entrees,
-            raretes,
+            inventaire, &entrees, raretes,
         ),
         ..Bilan::default()
     };
@@ -626,7 +701,7 @@ pub async fn completer(
     } else {
         yugipedia::fiches(client, &a_resoudre).await?
     };
-    let (decide, a_ecrire) = decider(&cardinfo, &manquants, &fiches, &set_name, raretes)?;
+    let (decide, a_ecrire) = decider(&cardinfo, &manquants, &fiches, set_name, raretes)?;
     bilan.ajouts = decide.ajouts;
     bilan.introuvables = decide.introuvables;
     for a in &bilan.ajouts {
@@ -679,7 +754,7 @@ pub async fn completer(
         .collect();
     a_chercher.sort();
     a_chercher.dedup();
-    match artwork::fichiers_pour_set(client, &code_reference, &a_chercher, &langue).await {
+    match artwork::fichiers_pour_set(client, code_reference, &a_chercher, &langue).await {
         Ok(index) => {
             let poses = images_normales(&orphelines, &noms, &index);
             bilan.images = poser_images(&conn, &poses)?;
@@ -1524,6 +1599,101 @@ mod tests {
             decider(&c, &manquants, &sans_carte, "Chaos Origins", &priorites()).unwrap();
         assert!(lignes.is_empty());
         assert_eq!(bilan.introuvables.len(), 1, "rien n'est inventé");
+    }
+
+    /// La création d'un set que seule Yugipedia connaît (YAC1, 2026-11-26),
+    /// sans réseau : un classeur né vide reçoit chaque numéro de la Set list —
+    /// la réédition depuis la base, la carte nouvelle depuis sa fiche ; un nom
+    /// que rien ne décrit n'est pas inventé. Les rangs partent de zéro.
+    #[test]
+    fn un_classeur_vide_se_remplit_de_toute_la_set_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chemin = tmp.path().join("YAC1-JP").join("YAC1-JP.db");
+        crate::creation::ecrire_classeur(&chemin, &[], &crate::classeur::Ecarts::default())
+            .unwrap();
+        let mut cl = Connection::open(&chemin).unwrap();
+        assert!(numeros_presents(&cl).unwrap().is_empty());
+
+        let entrees = [
+            entree(
+                "YAC1-JP001",
+                "Exodia the Obliterator",
+                &["Ultra Rare", "Secret Rare"],
+                false,
+            ),
+            entree(
+                "YAC1-JP026",
+                "Odd-Eyes Pendulum Dragon of the Four Heavenly Dragons",
+                &["Super Rare"],
+                false,
+            ),
+            entree("YAC1-JPMB28", "Mirror Force", &["Ultra Rare"], false),
+        ];
+        let manquants = absents(&entrees, &HashSet::new(), &prefixe_numero("YAC1-JP"));
+        assert_eq!(
+            manquants.len(),
+            3,
+            "tous les numéros manquent à un classeur vide"
+        );
+
+        let carte = ygo_sources::yugipedia::carte_du_wikitext(
+            "{{CardTable2\n| attribute = DARK\n| types = Fiend / Effect\n| level = 10\n\
+             | atk = 4000\n| def = 0\n}}",
+        );
+        let fiches = HashMap::from([(
+            "Exodia the Obliterator".to_owned(),
+            Fiche {
+                titre: "Exodia the Obliterator".to_owned(),
+                password: None,
+                carte,
+            },
+        )]);
+        let (bilan, lignes) = decider(
+            &cardinfo(),
+            &manquants,
+            &fiches,
+            "Original Artwork Collection",
+            &priorites(),
+        )
+        .unwrap();
+        assert_eq!(bilan.ajouts.len(), 2);
+        assert_eq!(
+            bilan.introuvables,
+            vec![("YAC1-JPMB28".to_owned(), "Mirror Force".to_owned())]
+        );
+        assert_eq!(ecrire_lignes(&mut cl, &lignes).unwrap(), 3);
+
+        let ecrites: Vec<(String, String, i64, String, String)> = cl
+            .prepare(
+                "SELECT set_code, rarity, sort_order, set_name, card_uuid FROM cards \
+                 ORDER BY sort_order, rowid",
+            )
+            .unwrap()
+            .query_map([], |l| {
+                Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let resume: Vec<(&str, &str, i64)> = ecrites
+            .iter()
+            .map(|(c, r, o, _, _)| (c.as_str(), r.as_str(), *o))
+            .collect();
+        assert_eq!(
+            resume,
+            [
+                ("YAC1-JP001", "Ultra Rare", 0),
+                ("YAC1-JP001", "Secret Rare", 0),
+                ("YAC1-JP026", "Super Rare", 1),
+            ]
+        );
+        assert!(ecrites.iter().all(|e| e.3 == "Original Artwork Collection"));
+        assert_eq!(
+            ecrites[0].4, "",
+            "carte nouvelle : rien à lier dans la base"
+        );
+        assert_eq!(ecrites[2].4, "oe", "réédition : la carte de la base");
+        assert!(crate::creation::classeur_est_peuple(&chemin));
     }
 
     #[test]

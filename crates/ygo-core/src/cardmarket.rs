@@ -846,14 +846,16 @@ pub fn ordres_confirmes(id_extension: i64) -> &'static [Vec<String>] {
 /// **juste après** son originale ? La règle vaut alors pour tout le set :
 /// toute alternative suit l'originale de sa rareté.
 ///
-/// RA02 (« Rescue Cat », sept raretés) et RA04 (« El Shaddoll Winda »,
-/// Quarter Century) le montrent ; RA05 (« Raigeki ») non — il range ses
-/// alternatives en tête, avant toutes les autres versions.
+/// RA02 (« Rescue Cat », sept raretés), RA04 (« El Shaddoll Winda »,
+/// Quarter Century) et LCKC (« Blue-Eyes White Dragon », quatre illustrations
+/// Ultra, relevé du 2026-11-16) le montrent ; RA05 (« Raigeki ») non — il
+/// range ses alternatives en tête, avant toutes les autres versions.
 ///
 /// ```
 /// use ygo_core::cardmarket::illustration_suit_son_originale;
 /// assert!(illustration_suit_son_originale(5604)); // RA02
 /// assert!(illustration_suit_son_originale(5989)); // RA04
+/// assert!(illustration_suit_son_originale(2066)); // LCKC
 /// assert!(!illustration_suit_son_originale(6424)); // RA05
 /// assert!(!illustration_suit_son_originale(5848)); // RA03 : aucune page
 /// ```
@@ -1726,6 +1728,7 @@ mod tests {
         assert!(ids.len() >= 30, "{} extensions", ids.len());
         assert!(ids.contains(&6508), "LOCH");
         assert!(ids.contains(&6069), "BLMM");
+        assert!(ids.contains(&2066), "LCKC");
         assert!(table().noms_d_extension.len() >= 23);
         assert_eq!(nom_d_extension(6159), Some("2025 Mega-Pack Tin"));
     }
@@ -1757,6 +1760,46 @@ mod tests {
             gs05.unwrap(),
             s(&["Short Print", "Gold Rare", "Gold Secret Rare"])
         );
+    }
+
+    /// LCKC, page de recherche du 2026-11-16 : les quatre « Blue-Eyes White
+    /// Dragon » Ultra de V.1 à V.4 dans l'ordre des fichiers Yugipedia (sans
+    /// lettre, -B, -C, -D), fiches créées à la suite le 05/03/2018. La règle
+    /// vaut pour le set : « Crush Card Virus » range son alternative après
+    /// l'originale.
+    #[test]
+    fn lckc_range_ses_illustrations_dans_l_ordre() {
+        let c = ctx(2066, Region::Tcg, None);
+        let bewd = ordonner(
+            &s(&[
+                "Ultra Rare (illustration 4)",
+                "Ultra Rare",
+                "Ultra Rare (illustration 3)",
+                "Ultra Rare (illustration 2)",
+            ]),
+            &c,
+        );
+        assert_eq!(
+            bewd.unwrap(),
+            s(&[
+                "Ultra Rare",
+                "Ultra Rare (illustration 2)",
+                "Ultra Rare (illustration 3)",
+                "Ultra Rare (illustration 4)",
+            ])
+        );
+        let virus = ordonner(&s(&["Ultra Rare (illustration 2)", "Ultra Rare"]), &c);
+        assert_eq!(
+            virus.unwrap(),
+            s(&["Ultra Rare", "Ultra Rare (illustration 2)"])
+        );
+        // Ailleurs, sans page, rien ne range deux illustrations.
+        let sans_page = ctx(0, Region::Tcg, None);
+        assert!(ordonner(
+            &s(&["Ultra Rare", "Ultra Rare (illustration 2)"]),
+            &sans_page
+        )
+        .is_none());
     }
 
     /// Sans confirmation, la même paire reste inconnue en 2025 — BPRO et DUAD

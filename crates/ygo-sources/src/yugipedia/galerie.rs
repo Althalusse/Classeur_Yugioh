@@ -57,7 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::artwork::{abbr_rarete, cle_comparaison, ABBR_RARETE};
-use super::structure::{regions_candidates, PAGES_COMPLEMENTAIRES};
+use super::structure::{region_de_paquet_bonus, regions_candidates};
 use crate::error::Result;
 use crate::http::ClientHttp;
 
@@ -391,11 +391,15 @@ pub fn choisir_titres(titres: &[String], nom_set: &str, langue: &str) -> Vec<Str
                 continue;
             }
             let mut choisis = vec![principal];
+            // Les paquets bonus de la même région et de la même édition —
+            // tout « +1 … Pack » (cf. `structure::region_de_paquet_bonus`).
+            let debut = format!("{PREFIXE_TITRE}{nom}");
+            let attendue = format!("{region}{edition}");
             choisis.extend(
-                PAGES_COMPLEMENTAIRES
+                titres
                     .iter()
-                    .map(|s| format!("{PREFIXE_TITRE}{nom}{s} ({region}{edition})"))
-                    .filter(|t| titres.contains(t)),
+                    .filter(|t| region_de_paquet_bonus(t, &debut) == Some(attendue.as_str()))
+                    .cloned(),
             );
             return choisis;
         }

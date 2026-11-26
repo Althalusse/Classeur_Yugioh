@@ -124,6 +124,29 @@ pub fn destination(paths: &Paths, code: &str, url: &str) -> PathBuf {
 /// ce ne sont pas des visuels de produit.
 pub const VISUELS: [&str; 5] = ["Booster", "Deck", "Promo", "Box", "Cover"];
 
+/// Le préfixe d'un set sans sa région : `YAC1-JP` → `YAC1` ; un préfixe TCG
+/// nu reste tel quel.
+///
+/// Yugipedia nomme les visuels d'un set d'après ce préfixe nu, la langue collée
+/// au visuel : `YAC1-BoosterJP.png`, `KC01-PromoJP.png`, `CH02-BoosterJP.png`.
+///
+/// ```
+/// use ygo_app::couverture::racine_de;
+/// assert_eq!(racine_de("YAC1-JP"), "YAC1");
+/// assert_eq!(racine_de("RA05"), "RA05");
+/// ```
+#[must_use]
+pub fn racine_de(prefixe: &str) -> &str {
+    let prefixe = prefixe.trim();
+    if a_suffixe_ocg(prefixe) {
+        prefixe
+            .rsplit_once('-')
+            .map_or(prefixe, |(racine, _)| racine)
+    } else {
+        prefixe
+    }
+}
+
 /// Le nom de fichier Yugipedia d'une couverture, s'il en porte la forme.
 ///
 /// La convention, lue sur les mêmes 5 401 URL :
@@ -156,6 +179,10 @@ pub fn visuel_de(fichier: &str, prefixe: &str) -> Option<(String, String)> {
 /// la langue du classeur d'abord — un `CH02-DeckJP` sur un classeur `EN`
 /// serait le bon produit dans la mauvaise édition — puis le rang de
 /// [`VISUELS`].
+///
+/// Un classeur OCG (`YAC1-JP`) reconnaît ses visuels sous son code comme sous
+/// sa racine ([`racine_de`]) : `YAC1-BoosterJP.png`, la forme que Yugipedia
+/// emploie, ne commence pas par `YAC1-JP`.
 #[must_use]
 pub fn choisir<'a>(
     fichiers: &'a [(String, String)],
@@ -163,9 +190,17 @@ pub fn choisir<'a>(
     langue: &str,
 ) -> Option<&'a str> {
     let langue = langue.to_uppercase();
+    let racine = racine_de(prefixe);
     let mut meilleur: Option<(usize, bool, &str)> = None;
     for (nom, url) in fichiers {
-        let Some((visuel, langue_fichier)) = visuel_de(nom, prefixe) else {
+        let reconnu = visuel_de(nom, prefixe).or_else(|| {
+            if racine == prefixe {
+                None
+            } else {
+                visuel_de(nom, racine)
+            }
+        });
+        let Some((visuel, langue_fichier)) = reconnu else {
             continue;
         };
         let rang = VISUELS
@@ -199,12 +234,23 @@ pub fn choisir<'a>(
 /// Une seule requête `allimages`, celle que la passe artworks fait déjà pour
 /// ses propres besoins : on ne devine aucun nom de fichier, on lit ce que
 /// Yugipedia déclare et on choisit.
+///
+/// # Les fichiers d'un set OCG commencent par sa racine — 2026-11-26
+///
+/// La liste se demandait sous le code du classeur. Pour un classeur OCG,
+/// `YAC1-JP`, elle ne rendait rien : le visuel du booster s'appelle
+/// `YAC1-BoosterJP.png` (relevé sur la page du set le 2026-11-26 ; journal du
+/// même jour : « aucune couverture chez Yugipedia non plus prefixe=YAC1-JP »).
+/// Elle se demande désormais sous la racine suivie du tiret, `YAC1-`, qui
+/// comprend aussi les fichiers nommés d'après le code entier ; [`choisir`]
+/// reconnaît les deux formes.
 async fn depuis_yugipedia(
     client: &ygo_sources::ClientHttp,
     prefixe: &str,
     langue: &str,
 ) -> Option<String> {
-    let fichiers = ygo_sources::yugipedia::artwork::lister_images(client, prefixe)
+    let debut = format!("{}-", racine_de(prefixe));
+    let fichiers = ygo_sources::yugipedia::artwork::lister_images(client, &debut)
         .await
         .ok()?;
     let paires: Vec<(String, String)> = fichiers
@@ -451,6 +497,34 @@ mod tests {
     fn rien_de_reconnaissable_ne_donne_rien() {
         let fichiers = vec![("BlueEyes-SDWD-EN-UR-1E.png".to_owned(), "carte".to_owned())];
         assert_eq!(choisir(&fichiers, "SDWD", "EN"), None);
+    }
+
+    /// La racine d'un préfixe OCG perd sa région ; un préfixe TCG nu reste le
+    /// même.
+    #[test]
+    fn la_racine_d_un_prefixe_ocg_perd_sa_region() {
+        assert_eq!(racine_de("YAC1-JP"), "YAC1");
+        assert_eq!(racine_de("LOCH-KR"), "LOCH");
+        assert_eq!(racine_de(" INFO-AE "), "INFO");
+        assert_eq!(racine_de("RA05"), "RA05");
+        assert_eq!(racine_de("CH02"), "CH02");
+    }
+
+    /// Le cas relevé le 2026-11-26 : le visuel du booster de `YAC1-JP` est
+    /// `YAC1-BoosterJP.png`, sous la racine du set. L'affiche n'est pas un
+    /// visuel de produit, et un classeur d'une autre région ne prend pas le
+    /// booster japonais.
+    #[test]
+    fn un_classeur_ocg_trouve_le_visuel_nomme_sous_sa_racine() {
+        let fichiers = vec![
+            ("YAC1-BoosterJP.png".to_owned(), "booster".to_owned()),
+            ("YAC1-Poster-JP.png".to_owned(), "affiche".to_owned()),
+        ];
+        assert_eq!(choisir(&fichiers, "YAC1-JP", "JP"), Some("booster"));
+        assert_eq!(choisir(&fichiers, "YAC1-KR", "KR"), None);
+        // La forme sous le code entier reste reconnue.
+        let entiers = vec![("SDLI-JP-Cover.png".to_owned(), "entier".to_owned())];
+        assert_eq!(choisir(&entiers, "SDLI-JP", "JP"), Some("entier"));
     }
 
     /// La langue attendue vient du suffixe OCG, ou vaut EN.

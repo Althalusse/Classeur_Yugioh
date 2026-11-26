@@ -879,6 +879,11 @@ pub enum Decision {
 /// `cardinfo.db` n'a donc aucune source de secours, et mieux vaut le dire que
 /// remplir le classeur de codes anglais.
 ///
+/// Depuis le 2026-11-26, un tel set a une source s'il a été trouvé sur
+/// Yugipedia ([`crate::sets_yugipedia`]) : [`creer`] le bâtit alors depuis sa
+/// Set list. La table, elle, reste pure et rend toujours `Impossible` — c'est
+/// `creer` qui connaît le fichier des sets trouvés.
+///
 /// # Pourquoi on ne compare pas les deux sources
 ///
 /// La tentation, quand le local paraît incomplet, est de bâtir les deux et de
@@ -953,6 +958,9 @@ pub enum Source {
     /// Le Python le journalise en avertissement : « refaites MAJ BDD plus tard
     /// quand YGOJSON sera à jour ». Un classeur partiel vaut mieux qu'aucun.
     LocalApresEchecApi,
+    /// La Set list Yugipedia : un set OCG que ni la base ni YGOPRODeck ne
+    /// connaissent (cf. [`crate::sets_yugipedia`], 2026-11-26).
+    Yugipedia,
 }
 
 /// Ce qu'est devenue la passe artworks.
@@ -1081,6 +1089,16 @@ pub async fn creer(
         Err(e) => Err(format!("cardinfo.db illisible : {e}")),
     };
     let decision = decider(false, &code, locales.as_deref().map_err(Clone::clone));
+
+    // ── Un set OCG que seule Yugipedia connaît — 2026-11-26 ─────────────
+    //
+    // Ni la base ni YGOPRODeck : la table dit `Impossible`. Si l'utilisateur
+    // a trouvé le set sur Yugipedia (cf. `sets_yugipedia`), sa Set list suffit.
+    if matches!(decision, Decision::Impossible(_)) {
+        if let Some(set) = crate::sets_yugipedia::trouver(paths, &code) {
+            return creer_depuis_yugipedia(paths, client, &set, avec_artworks).await;
+        }
+    }
 
     // ── Produire les lignes ─────────────────────────────────────────────
     //
@@ -1213,6 +1231,95 @@ pub async fn creer(
         lignes: ecrites,
         artworks,
         raretes: bilan_raretes,
+    })
+}
+
+/// Bâtit le classeur d'un set que seule Yugipedia connaît — 2026-11-26.
+///
+/// Le classeur naît **vide**, avec sa note d'écarts, puis
+/// [`crate::numeros_absents::remplir`] y pose chaque numéro de la Set list :
+/// la carte de la base retrouvée par son nom (une réédition), sinon faite de
+/// sa fiche Yugipedia (une carte nouvelle — sans `card_uuid` ni illustration
+/// YGOPRODeck, l'image vient du fichier Yugipedia du tirage). C'est le chemin
+/// qu'ont pris les 32 numéros de CORI-JP absents de la base, le 2026-10-15 :
+/// appliqué ici à tout le set.
+///
+/// Rien d'écrit — page introuvable, Yugipedia injoignable, aucune carte
+/// décrite — et le dossier, né de cet appel, est retiré : un classeur vide à
+/// l'accueil ne servirait qu'à tromper. Le code a la forme `XXXX-JP`
+/// ([`crate::sets_yugipedia::code_valide`]) : il ne sort pas de `classeur_creer/`.
+///
+/// La suite est celle des autres classeurs : images de tirage, puis, si
+/// `avec_artworks`, la passe artworks et ses rattrapages
+/// ([`completer_artworks`]).
+async fn creer_depuis_yugipedia(
+    paths: &Paths,
+    client: &ygo_sources::ClientHttp,
+    set: &crate::sets_yugipedia::SetYugipedia,
+    avec_artworks: bool,
+) -> Result<Issue> {
+    use crate::numeros_absents::{self, Issue as Remplissage};
+
+    let code = set.code.as_str();
+    if !crate::sets_yugipedia::code_valide(code) {
+        return Err(AppError::Creation(format!(
+            "code de set refusé : « {code} »"
+        )));
+    }
+    let chemin_db = paths.classeur_db(code);
+    let ecarts = crate::classeur::Ecarts {
+        quand: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        ..crate::classeur::Ecarts::default()
+    };
+    ecrire_classeur(&chemin_db, &[], &ecarts)?;
+
+    let reference = ygo_core::rarity::Priorites::charger(paths.rarity_config());
+    let bilan = match numeros_absents::remplir(paths, client, code, &set.nom, &reference).await {
+        Ok(Remplissage::Fait(bilan)) if bilan.lignes() > 0 => bilan,
+        autre => {
+            if let Err(e) = std::fs::remove_dir_all(paths.dossier_classeur(code)) {
+                tracing::warn!(classeur = %code, erreur = %e, "classeur vide non retiré");
+            }
+            return Err(match autre {
+                Err(e) => e,
+                Ok(Remplissage::PageIntrouvable) => AppError::Creation(format!(
+                    "classeur « {code} » impossible à créer : Yugipedia n'a plus de page « {} »",
+                    set.page
+                )),
+                Ok(_) => AppError::Creation(format!(
+                    "classeur « {code} » impossible à créer : la Set list « {} » n'a donné \
+                     aucune carte (ni dans la base, ni décrite par une fiche Yugipedia)",
+                    set.page
+                )),
+            });
+        }
+    };
+    tracing::info!(
+        classeur = %code,
+        numeros = bilan.ajouts.len(),
+        lignes = bilan.lignes(),
+        introuvables = bilan.introuvables.len(),
+        "classeur bâti depuis la Set list Yugipedia"
+    );
+
+    poser_images_tirage(paths, code, &reference);
+    let mut ecrites = bilan.lignes();
+    let artworks = if avec_artworks {
+        match completer_artworks(paths, client, code, &reference).await {
+            Ok(apres) => {
+                ecrites = ecrites.saturating_sub(apres.fantomes_retires);
+                Artworks::Faite(apres.bilan)
+            }
+            Err(e) => Artworks::Ignoree(e.to_string()),
+        }
+    } else {
+        Artworks::NonDemandee
+    };
+    Ok(Issue::Cree {
+        source: Source::Yugipedia,
+        lignes: ecrites,
+        artworks,
+        raretes: crate::raretes::BilanCreation::default(),
     })
 }
 

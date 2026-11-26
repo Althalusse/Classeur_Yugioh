@@ -84,6 +84,11 @@ pub struct SetDisponible {
     ///
     /// Sa création part alors par l'API (cf. [`crate::sets_hors_base`]).
     pub via_api: bool,
+    /// Le set est-il absent de la base et d'YGOPRODeck, et trouvé sur
+    /// Yugipedia ?
+    ///
+    /// Sa création part alors de sa Set list (cf. [`crate::sets_yugipedia`]).
+    pub via_yugipedia: bool,
 }
 
 /// Les sets déclarés par `cardinfo.db`, marqués de ceux qui ont déjà un
@@ -112,6 +117,7 @@ pub fn lister(paths: &Paths, francais: bool) -> Result<Vec<SetDisponible>> {
 
     let mut sets = lire_sets(&conn, francais)?;
     ajouter_hors_base(&mut sets, crate::sets_hors_base::lire(paths));
+    ajouter_yugipedia(&mut sets, crate::sets_yugipedia::lire(paths));
     for set in &mut sets {
         set.deja_cree = deja.contains(&set.code);
     }
@@ -138,6 +144,32 @@ fn ajouter_hors_base(
                 nb_cartes: h.nb_cartes,
                 deja_cree: false,
                 via_api: true,
+                via_yugipedia: false,
+            }),
+    );
+}
+
+/// Ajoute les sets OCG trouvés sur Yugipedia, d'après
+/// `bdd/sets_yugipedia.json` — 2026-11-26.
+///
+/// Comme pour les sets hors base, un code que la base ou YGOPRODeck proposent
+/// reste le leur : la création suivrait de toute façon leur chemin.
+fn ajouter_yugipedia(
+    sets: &mut Vec<SetDisponible>,
+    trouves: Vec<crate::sets_yugipedia::SetYugipedia>,
+) {
+    let connus: std::collections::HashSet<String> = sets.iter().map(|s| s.code.clone()).collect();
+    sets.extend(
+        trouves
+            .into_iter()
+            .filter(|t| !connus.contains(&t.code))
+            .map(|t| SetDisponible {
+                code: t.code,
+                nom: t.nom,
+                nb_cartes: t.nb_cartes,
+                deja_cree: false,
+                via_api: false,
+                via_yugipedia: true,
             }),
     );
 }
@@ -266,6 +298,7 @@ fn lire_requete(
             nb_cartes: nb.max(0) as usize,
             deja_cree: false,
             via_api: false,
+            via_yugipedia: false,
         });
     }
     Ok(())
@@ -350,6 +383,7 @@ mod tests {
             nb_cartes: nb,
             deja_cree: false,
             via_api: false,
+            via_yugipedia: false,
         }
     }
 
@@ -689,6 +723,31 @@ mod tests {
         assert_eq!(ra02.len(), 1);
         assert!(!ra02[0].via_api, "la base garde son set");
         assert!(sets.iter().filter(|s| s.code != "MAMO").all(|s| !s.via_api));
+    }
+
+    /// Un set OCG trouvé sur Yugipedia est proposé, marqué `via_yugipedia` ;
+    /// un code que la base porte (`LOCH-JP`) reste le sien — 2026-11-26.
+    #[test]
+    fn les_sets_trouves_sur_yugipedia_sont_proposes_sans_doubler_la_base() {
+        let (_tmp, paths) = installation();
+        let trouve = |code: &str, nom: &str| crate::sets_yugipedia::SetYugipedia {
+            code: code.to_owned(),
+            nom: nom.to_owned(),
+            page: format!("Set Card Lists:{nom} (OCG-JP)"),
+            nb_cartes: 100,
+        };
+        crate::sets_yugipedia::retenir(&paths, &trouve("YAC1-JP", "Original Artwork Collection"))
+            .unwrap();
+        crate::sets_yugipedia::retenir(&paths, &trouve("LOCH-JP", "Faux")).unwrap();
+
+        let sets = lister(&paths, true).unwrap();
+        let yac1 = sets.iter().find(|s| s.code == "YAC1-JP").unwrap();
+        assert!(yac1.via_yugipedia && !yac1.via_api && !yac1.deja_cree);
+        assert_eq!(yac1.nom, "Original Artwork Collection");
+        assert_eq!(yac1.nb_cartes, 100);
+        let loch: Vec<&SetDisponible> = sets.iter().filter(|s| s.code == "LOCH-JP").collect();
+        assert_eq!(loch.len(), 1);
+        assert!(!loch[0].via_yugipedia, "la base garde son set");
     }
 
     /// Sans fichier, la liste est celle de la base, comme avant.
