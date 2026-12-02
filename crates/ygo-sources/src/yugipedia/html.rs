@@ -5,12 +5,11 @@
 //!
 //! # Pourquoi — 2026-11-26
 //!
-//! Deux lectures passent par le HTML rendu et non par le wikitext : le tableau
-//! « OCG sets » d'une fiche de carte, pour trouver un set par son code, et la
-//! page « Set chronology » ([`super::chronologie`]), pour proposer d'office
-//! les sets OCG récents. Ce sont des tableaux simples, sans cellule fusionnée
-//! (relevé sur les pages servies le 2026-11-26) : quelques découpes suffisent,
-//! sans analyseur HTML complet. Toutes ces fonctions sont **pures**.
+//! La page « Set chronology » ([`super::chronologie`]), d'où viennent les
+//! sets OCG que la base n'a pas, se lit dans son HTML rendu : ses tableaux
+//! sont simples, sans cellule fusionnée (relevé sur la page servie le
+//! 2026-11-26), et quelques découpes suffisent, sans analyseur HTML complet.
+//! Toutes ces fonctions sont **pures**.
 
 /// Les morceaux de `html` qui suivent chaque balise ouvrante `<balise` —
 /// attributs et contenu compris, jusqu'à la balise ouvrante suivante.

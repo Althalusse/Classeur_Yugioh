@@ -1565,7 +1565,11 @@ impl EcranInventaire {
                             ui.label(c.nom_affiche(self.francais));
                         });
                         ligne.col(|ui| {
-                            ui.label(egui::RichText::new(c.set_code.as_str()).monospace());
+                            let numero =
+                                ui.label(egui::RichText::new(c.numero_affiche()).monospace());
+                            if c.numero_deduit {
+                                numero.on_hover_text(crate::fiche::NUMERO_DEDUIT);
+                            }
                         });
                         ligne.col(|ui| {
                             ui.label(c.rarete.as_str());
@@ -1845,6 +1849,7 @@ mod tests {
             nom_fr: String::new(),
             set_nom: String::new(),
             set_code: format!("{classeur}-EN{rowid:03}"),
+            numero_deduit: false,
             rarete: "Common".into(),
             quantite: 1,
             qualite: String::new(),

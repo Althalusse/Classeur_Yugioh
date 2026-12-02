@@ -243,6 +243,11 @@ fn barre_de_titre(ui: &mut egui::Ui, nom: &str) -> bool {
 /// (U+2716) est dans emoji-icon-font, donc dans la famille proportionnelle.
 pub const CROIX: &str = "✖";
 
+/// L'infobulle d'un numéro suivi de `*` : d'où il vient, et ce qu'il
+/// deviendra (cf. `ygo_app::numeros_deduits`).
+pub const NUMERO_DEDUIT: &str = "Numéro déduit de la place de la carte dans la Set list \
+     Yugipedia, qui ne le donne pas encore — corrigé tout seul quand elle le publiera.";
+
 /// L'illustration, à une définition où le texte imprimé se lit.
 fn illustration(ui: &mut egui::Ui, cache: &mut Cache, dossier: &std::path::Path, fiche: &Fiche) {
     let taille = egui::vec2(LARGEUR_IMAGE, HAUTEUR_IMAGE);
@@ -266,7 +271,7 @@ fn illustration(ui: &mut egui::Ui, cache: &mut Cache, dossier: &std::path::Path,
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                &fiche.set_code,
+                fiche.numero_affiche(),
                 egui::FontId::proportional(14.0),
                 ui.visuals().weak_text_color(),
             );
@@ -277,7 +282,14 @@ fn illustration(ui: &mut egui::Ui, cache: &mut Cache, dossier: &std::path::Path,
 /// Code, rareté, set, puis les statistiques.
 fn entete(ui: &mut egui::Ui, fiche: &Fiche) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(&fiche.set_code).monospace().strong());
+        let numero = ui.label(
+            egui::RichText::new(fiche.numero_affiche())
+                .monospace()
+                .strong(),
+        );
+        if fiche.numero_deduit {
+            numero.on_hover_text(NUMERO_DEDUIT);
+        }
         ui.label(egui::RichText::new("·").weak());
         ui.label(&fiche.rarete);
         if fiche.extended_art {
@@ -851,6 +863,7 @@ mod tests {
             qualite: None,
             edition: None,
             extended_art: false,
+            numero_deduit: false,
             card_image_id: 42,
             fichier_image: None,
             resolution: Resolution::Uuid,

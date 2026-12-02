@@ -140,6 +140,7 @@ fn description(note_minuscule: &str) -> Option<&str> {
 ///     raretes: vec!["Ultra Rare".into()],
 ///     extended_art: false,
 ///     note: note.into(),
+///     numero_deduit: false,
 /// };
 /// assert_eq!(nombre_d_illustrations(&entree("description::(four unique artworks)")), 4);
 /// assert_eq!(nombre_d_illustrations(&entree("description::(6th artwork)")), 1);
@@ -441,6 +442,123 @@ pub fn pages_complementaires(
         .collect()
 }
 
+/// Le préfixe et les chiffres d'un numéro : `YAC1-JP001` → `("YAC1-JP",
+/// "001")`, préfixe en majuscules. `None` sans chiffres finaux, ou sans rien
+/// devant eux.
+fn decouper_numero(numero: &str) -> Option<(String, &str)> {
+    let numero = numero.trim();
+    let chiffres = numero.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let debut = numero.len().checked_sub(chiffres)?;
+    let (prefixe, chiffres) = (numero.get(..debut)?, numero.get(debut..)?);
+    (!prefixe.is_empty() && !chiffres.is_empty()).then(|| (prefixe.to_uppercase(), chiffres))
+}
+
+/// Numérote les lignes d'une page qui n'ont **pas de numéro**, quand leur
+/// place le dit sans ambiguïté — et les marque
+/// [`EntreeSetList::numero_deduit`]. Rend le nombre de numéros déduits.
+///
+/// # Pourquoi — 2026-11-27
+///
+/// `Original Artwork Collection` (`YAC1`) imprime trente cartes Manga-Style
+/// que Yugipedia liste **sans numéro**, à la suite de `YAC1-JP070`. Sans
+/// numéro, aucune n'entrait au classeur, et le set comptait 70 cartes au lieu
+/// de 100. Les boutiques, elles, les vendent déjà sous la suite logique :
+/// `YAC1-JP073` est le Blue-Eyes White Dragon Manga-Style, troisième de la
+/// liste.
+///
+/// # La règle — ciblée, jamais devinée
+///
+/// Les numéros sont déduits seulement si **tout** ceci tient — sinon la page
+/// sort telle quelle :
+///
+/// 1. les lignes sans numéro forment un bloc **à la fin** de la page ;
+/// 2. les lignes numérotées partagent **un** préfixe (`YAC1-JP`) et **une**
+///    largeur (`001`), et leurs numéros vont de 1 à N **sans trou** ;
+/// 3. chaque ligne sans numéro a un nom, **distinct** des autres et de ceux
+///    des lignes numérotées.
+///
+/// Elles reçoivent alors N+1, N+2… dans l'ordre de la page, à la même
+/// largeur. Une page entière sans numéro (les premiers sets OCG) n'a rien
+/// d'où déduire ; l'Uria « (illegal) » de `Slifer Red`, listée **en tête**,
+/// non plus.
+///
+/// Quand Yugipedia publie les vrais numéros, la page n'a plus de ligne sans
+/// numéro : la déduction s'éteint d'elle-même, et le classeur se réaligne
+/// (`ygo_app::numeros_deduits`).
+///
+/// ```
+/// use ygo_sources::yugipedia::parse_set_list;
+/// let e = parse_set_list(
+///     "{{Set list|rarities=Ultra Rare, Secret Rare|\n\
+///      YAC1-JP069; Exxod Fires of Rage; Super Rare\n\
+///      YAC1-JP070; Max Metalmorph; Super Rare\n\
+///      ; Dark Magician //description::(Manga-Style)\n}}",
+/// );
+/// assert!(e.iter().all(|x| !x.numero_deduit), "069 et 070 seuls : pas une suite de 1 à N");
+/// ```
+pub fn deduire_numeros(entrees: &mut [EntreeSetList]) -> usize {
+    use std::collections::{BTreeSet, HashSet};
+
+    let Some(debut) = entrees.iter().position(|e| e.numero.trim().is_empty()) else {
+        return 0;
+    };
+    let (numerotees, sans) = entrees.split_at_mut(debut);
+    if numerotees.is_empty() || sans.iter().any(|e| !e.numero.trim().is_empty()) {
+        return 0;
+    }
+
+    // 2. Un préfixe, une largeur, et 1..N sans trou.
+    let mut prefixe: Option<String> = None;
+    let mut largeur = 0;
+    let mut valeurs: BTreeSet<usize> = BTreeSet::new();
+    for e in numerotees.iter() {
+        let Some((p, chiffres)) = decouper_numero(&e.numero) else {
+            return 0;
+        };
+        let Ok(valeur) = chiffres.parse::<usize>() else {
+            return 0;
+        };
+        match &prefixe {
+            None => {
+                prefixe = Some(p);
+                largeur = chiffres.len();
+            }
+            Some(attendu) if *attendu == p && largeur == chiffres.len() => {}
+            Some(_) => return 0,
+        }
+        valeurs.insert(valeur);
+    }
+    let Some(prefixe) = prefixe else {
+        return 0;
+    };
+    let n = valeurs.len();
+    if valeurs.first() != Some(&1) || valeurs.last() != Some(&n) {
+        return 0;
+    }
+
+    // 3. Des noms, distincts entre eux et de ceux des numérotées.
+    let cle = |nom: &str| super::artwork::cle_comparaison(nom);
+    let deja: HashSet<String> = numerotees.iter().map(|e| cle(&e.nom)).collect();
+    let mut vus: HashSet<String> = HashSet::new();
+    for e in sans.iter() {
+        let c = cle(&e.nom);
+        if c.is_empty() || deja.contains(&c) || !vus.insert(c) {
+            return 0;
+        }
+    }
+
+    // Le dernier numéro doit tenir dans la largeur.
+    if n.saturating_add(sans.len()).to_string().len() > largeur {
+        return 0;
+    }
+    for (rang, e) in sans.iter_mut().enumerate() {
+        let valeur = n.saturating_add(rang).saturating_add(1);
+        e.numero = format!("{prefixe}{valeur:0largeur$}");
+        e.numero_deduit = true;
+    }
+    sans.len()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -454,7 +572,164 @@ mod tests {
             raretes: raretes.iter().map(|r| (*r).to_owned()).collect(),
             extended_art,
             note: note.to_owned(),
+            numero_deduit: false,
         }
+    }
+
+    /// Une page `YAC1` réduite : `n` numéros, puis des lignes sans numéro.
+    fn page(n: usize, sans: &[&str]) -> Vec<EntreeSetList> {
+        let mut e: Vec<EntreeSetList> = (1..=n)
+            .map(|i| EntreeSetList {
+                numero: format!("YAC1-JP{i:03}"),
+                nom: format!("Carte {i}"),
+                raretes: vec!["Super Rare".into()],
+                ..EntreeSetList::default()
+            })
+            .collect();
+        e.extend(sans.iter().map(|nom| EntreeSetList {
+            nom: (*nom).to_owned(),
+            raretes: vec!["Ultra Rare".into(), "Secret Rare".into()],
+            note: "description::(Manga-Style)".into(),
+            ..EntreeSetList::default()
+        }));
+        e
+    }
+
+    #[test]
+    fn les_lignes_finales_sans_numero_suivent_la_derniere() {
+        let mut e = page(
+            70,
+            &[
+                "Dark Magician",
+                "Red-Eyes Black Dragon",
+                "Blue-Eyes White Dragon",
+            ],
+        );
+        assert_eq!(deduire_numeros(&mut e), 3);
+        let fin: Vec<(&str, &str, bool)> = e[70..]
+            .iter()
+            .map(|x| (x.numero.as_str(), x.nom.as_str(), x.numero_deduit))
+            .collect();
+        assert_eq!(
+            fin,
+            vec![
+                ("YAC1-JP071", "Dark Magician", true),
+                ("YAC1-JP072", "Red-Eyes Black Dragon", true),
+                ("YAC1-JP073", "Blue-Eyes White Dragon", true),
+            ]
+        );
+        assert!(
+            e[..70].iter().all(|x| !x.numero_deduit),
+            "les vrais numéros ne bougent pas"
+        );
+    }
+
+    #[test]
+    fn un_numero_repete_ne_compte_qu_une_fois() {
+        // `YAC1-JP001` a deux lignes : le cadre normal et l'extended art.
+        let mut e = page(2, &["Dark Magician"]);
+        e.insert(
+            1,
+            EntreeSetList {
+                numero: "YAC1-JP001".into(),
+                nom: "Carte 1".into(),
+                extended_art: true,
+                ..EntreeSetList::default()
+            },
+        );
+        assert_eq!(deduire_numeros(&mut e), 1);
+        assert_eq!(e[3].numero, "YAC1-JP003");
+    }
+
+    #[test]
+    fn rien_n_est_deduit_hors_de_la_regle() {
+        // Une ligne sans numéro en tête (l'Uria « (illegal) » de Slifer Red).
+        let mut tete = page(3, &[]);
+        tete.insert(
+            0,
+            EntreeSetList {
+                nom: "Uria, Lord of Searing Flames".into(),
+                ..EntreeSetList::default()
+            },
+        );
+        assert_eq!(deduire_numeros(&mut tete), 0);
+        // Un numéro après le bloc sans numéro.
+        let mut milieu = page(3, &["Dark Magician"]);
+        milieu.push(EntreeSetList {
+            numero: "YAC1-JP004".into(),
+            nom: "Carte 4".into(),
+            ..EntreeSetList::default()
+        });
+        assert_eq!(deduire_numeros(&mut milieu), 0);
+        // Un trou dans la numérotation.
+        let mut trou = page(3, &["Dark Magician"]);
+        trou.remove(1);
+        assert_eq!(deduire_numeros(&mut trou), 0);
+        // Deux préfixes.
+        let mut deux = page(2, &["Dark Magician"]);
+        deux[1].numero = "YAC1-KR002".into();
+        assert_eq!(deduire_numeros(&mut deux), 0);
+        // Deux largeurs.
+        let mut largeurs = page(2, &["Dark Magician"]);
+        largeurs[1].numero = "YAC1-JP0002".into();
+        assert_eq!(deduire_numeros(&mut largeurs), 0);
+        // Un nom en double, ou déjà numéroté, ou vide.
+        assert_eq!(deduire_numeros(&mut page(2, &["Zoa", "zoa"])), 0);
+        assert_eq!(deduire_numeros(&mut page(2, &["Carte 2"])), 0);
+        assert_eq!(deduire_numeros(&mut page(2, &[""])), 0);
+        // Une page entière sans numéro (Vol.1).
+        assert_eq!(deduire_numeros(&mut page(0, &["Dark Magician", "Zoa"])), 0);
+        // Un numéro qui ne tiendrait plus dans la largeur.
+        let mut plein: Vec<EntreeSetList> = (1..=9)
+            .map(|i| EntreeSetList {
+                numero: format!("SET-JP{i}"),
+                nom: format!("Carte {i}"),
+                ..EntreeSetList::default()
+            })
+            .collect();
+        plein.push(EntreeSetList {
+            nom: "Dark Magician".into(),
+            ..EntreeSetList::default()
+        });
+        assert_eq!(deduire_numeros(&mut plein), 0);
+        // Une page sans ligne sans numéro.
+        assert_eq!(deduire_numeros(&mut page(3, &[])), 0);
+    }
+
+    /// La Set list d'`Original Artwork Collection`, révision 6001245
+    /// recopiée le 2026-11-27 : 70 numéros, puis 30 Manga-Style sans numéro.
+    #[test]
+    fn la_vraie_set_list_yac1() {
+        let e = crate::yugipedia::parse_set_list(include_str!(
+            "../../../../tests/fixtures/net/yugipedia/setlist_YAC1-JP_rev6001245.txt"
+        ));
+        let deduits: Vec<(&str, &str)> = e
+            .iter()
+            .filter(|x| x.numero_deduit)
+            .map(|x| (x.numero.as_str(), x.nom.as_str()))
+            .collect();
+        assert_eq!(deduits.len(), 30);
+        assert_eq!(deduits[0], ("YAC1-JP071", "Dark Magician"));
+        assert_eq!(deduits[2], ("YAC1-JP073", "Blue-Eyes White Dragon"));
+        assert_eq!(deduits[29], ("YAC1-JP100", "Exchange of the Spirit"));
+        let distincts: std::collections::BTreeSet<&str> =
+            e.iter().map(|x| x.numero.as_str()).collect();
+        assert_eq!(distincts.len(), 100, "le set compte cent cartes");
+
+        let bewd = e.iter().find(|x| x.numero == "YAC1-JP073").unwrap();
+        assert_eq!(
+            bewd.raretes,
+            vec!["Ultra Rare", "Secret Rare"],
+            "les raretés de l'en-tête"
+        );
+        assert_eq!(
+            variante_depuis_entree(bewd),
+            "",
+            "Manga-Style n'est pas une variante"
+        );
+        // Les slots les voient comme n'importe quel numéro.
+        let s = slots(&e);
+        assert_eq!(s.iter().filter(|x| x.numero == "YAC1-JP073").count(), 2);
     }
 
     #[test]

@@ -5,7 +5,7 @@ classeur : chaque tirage à sa place, avec sa rareté, son illustration et son
 édition, et pour chaque carte possédée, l'état de chaque exemplaire.
 
 Application de bureau pour **Windows**, écrite en **Rust** (interface egui).
-Version actuelle : **2.0.17**.
+Version actuelle : **2.0.18**.
 
 > Projet de fan, non officiel, sans lien avec Konami ni avec Cardmarket.
 > *Yu-Gi-Oh!* et les illustrations des cartes appartiennent à leurs ayants
@@ -85,8 +85,15 @@ Version actuelle : **2.0.17**.
   à la création. En TCG, marqué « via YGOPRODeck » : il est construit depuis
   YGOPRODeck, puis complété par Yugipedia comme les autres. En OCG, marqué
   « via Yugipedia » : il est trouvé dans la chronologie des sets de Yugipedia
-  et construit depuis sa liste de cartes, couverture comprise. Un set plus
-  récent encore se cherche par son code (« YAC1 ») ou son nom.
+  et construit depuis sa liste de cartes, couverture comprise.
+- **Les numéros que Yugipedia ne donne pas encore** — quand la liste d'un set
+  finit par des cartes sans numéro (les trente Manga-Style d'*Original
+  Artwork Collection*, après `YAC1-JP070`), elles prennent la suite logique,
+  dans l'ordre de la liste, chaque version (Monochrome, Couleur) sur sa
+  propre carte, rangées version par version : Ultra et Secret en Monochrome,
+  puis en Couleur. Le numéro s'affiche suivi d'un astérisque, `YAC1-JP073*`,
+  tant qu'il n'est que déduit ; il se corrige tout seul, possession comprise,
+  le jour où Yugipedia publie le vrai.
 
 ## Installer
 

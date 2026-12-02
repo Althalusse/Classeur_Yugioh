@@ -124,6 +124,9 @@ pub struct Fiche {
     pub edition: Option<String>,
     /// Illustration étendue.
     pub extended_art: bool,
+    /// Numéro déduit de sa place dans la Set list, que Yugipedia ne donne
+    /// pas encore ([`crate::numeros_deduits`], 2026-11-27).
+    pub numero_deduit: bool,
     /// Identifiant d'illustration.
     pub card_image_id: i64,
     /// Nom du fichier d'illustration, déduit de l'URL retenue.
@@ -165,6 +168,12 @@ pub fn rang_langue(langue: &str) -> usize {
 }
 
 impl Fiche {
+    /// Le numéro tel que l'écran le montre : `YAC1-JP071*` s'il est déduit.
+    #[must_use]
+    pub fn numero_affiche(&self) -> String {
+        crate::numeros_deduits::affiche(&self.set_code, self.numero_deduit)
+    }
+
     /// Les langues offertes, la préférée d'abord.
     ///
     /// Seuls les textes **utilisables** comptent : une langue dont l'effet est
@@ -222,7 +231,8 @@ impl Fiche {
     /// #         set_code: String::new(), rarete: String::new(), set_name: String::new(),
     /// #         card_type: "Effect Monster".into(), atk, def, level,
     /// #         attribute: "LIGHT".into(), race: "Dragon".into(), quantite: 0,
-    /// #         qualite: None, edition: None, extended_art: false, card_image_id: 0,
+    /// #         qualite: None, edition: None, extended_art: false,
+    /// #         numero_deduit: false, card_image_id: 0,
     /// #         fichier_image: None,
     /// #         resolution: ygo_app::fiche::Resolution::Uuid, textes: Vec::new(),
     /// #         cardmarket: None, annonces: Default::default() }
@@ -494,11 +504,14 @@ fn lire_ligne(
     };
     let card_image_id: i64 = l.get(15)?;
     let url: Option<String> = l.get(17)?;
+    let set_code: String = l.get(2)?;
+    let numero_deduit =
+        crate::numeros_deduits::marques(conn).contains(&set_code.trim().to_uppercase());
     let fiche = Fiche {
         rowid,
         nom: l.get(0)?,
         nom_fr: l.get(1)?,
-        set_code: l.get(2)?,
+        set_code,
         rarete: l.get(3)?,
         set_name: l.get(4)?,
         card_type: l.get(5)?,
@@ -511,6 +524,7 @@ fn lire_ligne(
         qualite: l.get(12)?,
         edition: l.get(13)?,
         extended_art: l.get::<_, i64>(14)? != 0,
+        numero_deduit,
         card_image_id,
         fichier_image: ygo_core::image_source::url_image(
             source,
@@ -565,6 +579,7 @@ mod tests {
             qualite: None,
             edition: None,
             extended_art: false,
+            numero_deduit: false,
             card_image_id: 42,
             fichier_image: None,
             resolution: Resolution::Uuid,

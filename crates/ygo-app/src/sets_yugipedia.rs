@@ -1,97 +1,96 @@
 // Yu-Gi-Oh! Collection Manager — V2 Rust
 // Copyright (C) 2026  Althalusse — GNU GPL v3.0 (cf. lib.rs)
 
-//! Les sets OCG que ni la base ni YGOPRODeck ne connaissent, trouvés sur
-//! Yugipedia — et que la création bâtit depuis leur Set list.
+//! Les sets OCG que la base n'a pas encore, proposés via Yugipedia.
 //!
 //! # Pourquoi — 2026-11-26
 //!
-//! `cardinfo.db` vient de YGOJSON, figée au 2026-04-07, et le repli
-//! [`crate::sets_hors_base`] ne connaît que les sets **TCG** d'YGOPRODeck. Un
-//! set OCG sorti depuis n'avait donc aucune source : « Original Artwork
-//! Collection » (`YAC1`, sorti au Japon le 2026-09-26) n'était ni proposé ni
-//! créable — la création d'un classeur OCG absent de la base s'arrête
-//! (`creation::decider` → `Impossible`).
+//! `cardinfo.db` vient de YGOJSON, **figée au 2026-04-07**, et YGOPRODeck,
+//! qui supplée pour le TCG ([`crate::sets_hors_base`]), ne connaît pas les
+//! sets OCG. « Original Artwork Collection (OCG) Booster Box n'apparaît pas
+//! dans la liste des classeurs » : `YAC1`, sorti le 2026-09-26, n'avait
+//! aucune source qui le propose. Relevé du même jour : douze autres dans ce
+//! cas — `WPP7`, `BETB`, `LPG2`, `26EP`, `UT01`, `26LP`, `DBGV`, `YAS1` à
+//! `YAS3`, `IMPH`, `VP26`. Yugipedia les a tous : leur Set list OCG-JP pour
+//! les bâtir (`creation::creer_depuis_yugipedia`), et la page « Set
+//! chronology » pour savoir qu'ils existent
+//! ([`ygo_sources::yugipedia::chronologie`]).
 //!
-//! Yugipedia, lui, a sa Set list. Et l'application savait déjà en tirer des
-//! lignes : [`crate::numeros_absents`] ajoute à un classeur les numéros que la
-//! base n'a pas — carte de la base retrouvée par son nom, sinon faite de sa
-//! fiche Yugipedia (rejoué sur CORI-JP le 2026-10-15 : 32 numéros sur 32). Un
-//! classeur bâti entièrement ainsi n'est qu'un classeur dont **tous** les
-//! numéros manquent à la base.
+//! # La logique des sets TCG hors base, telle quelle — 2026-11-27
 //!
-//! # Ce que ce module fait
+//! « Je ne comprends pas l'intérêt de devoir cliquer sur “Chercher sur
+//! Yugipedia” », « ça aurait dû suivre la logique des précédentes
+//! fonctions ». La 2.0.17 ajoutait une recherche à la main (un bouton, par nom
+//! puis par code) à la chronologie relue à l'ouverture de l'écran : la
+//! première supposait de savoir le set sorti, et toutes deux doublaient un
+//! mécanisme qui existait déjà pour le TCG. Ce module reprend donc celui de
+//! [`crate::sets_hors_base`], point par point :
 //!
-//! Aucune liste des sets OCG n'est à interroger : l'utilisateur nomme le set,
-//! par son code (`YAC1`) ou par son nom anglais, comme Yugipedia l'écrit.
-//! [`chercher`] trouve sa page « Set Card Lists:… (OCG-JP) », lit le code de
-//! ses numéros (`YAC1-JP`) et retient le set dans `bdd/sets_yugipedia.json`.
-//! Le sélecteur le montre alors, marqué « via Yugipedia », et
-//! [`crate::creation::creer`] le bâtit.
+//! - un fichier, `bdd/sets_yugipedia.json`, **recalculé en entier**
+//!   ([`rafraichir`]) pendant la MAJ BDD, et par l'écran de création quand il
+//!   manque, date de plus d'une semaine — la durée de cache de la chronologie,
+//!   [`PEREMPTION`] — ou est plus ancien que la base ([`a_rafraichir`]) ;
+//! - l'écran le lit sans réseau ; ses sets y sont marqués « via Yugipedia »,
+//!   comme les autres « via YGOPRODeck » ; aucun bouton ;
+//! - au plus deux requêtes par recalcul : la chronologie, gardée une semaine
+//!   dans le cache HTTP, puis les Set lists des sets retenus, cinquante par
+//!   requête ([`ygo_sources::yugipedia::set_lists`]), gardées trente jours.
 //!
-//! # Un code se lit sur la page d'un numéro — 2026-11-26
+//! Un set tout juste sorti apparaît quand la chronologie l'a — comme un set
+//! TCG quand YGOPRODeck le liste.
 //!
-//! Le premier essai cherchait seulement par le nom : « yac1 » ne donnait rien,
-//! aucune page de Set list ne s'appelant ainsi. Yugipedia ne relie pas un code
-//! à son set, mais chaque numéro de carte mène à la fiche de la carte, qui
-//! liste ses tirages : « YAC1-JP001 » mène à *Exodia the Obliterator*, dont le
-//! tableau « OCG sets » porte la ligne `2026-09-26 | YAC1-JP001 | Original
-//! Artwork Collection | … | Ultra Rare` ([`numero_du_code`],
-//! [`set_du_numero_html`]). Ce tableau est rendu par le wiki, pas écrit dans le
-//! wikitext de la fiche : c'est le HTML de la page qui est lu (vérifié le
-//! 2026-11-26 sur la page servie).
+//! # Ce que ce module retient
 //!
-//! Seulement l'OCG japonais : un set TCG absent de la base passe par
-//! YGOPRODeck, qui le connaît.
+//! Les sets OCG de la chronologie ([`candidats`]) :
 //!
-//! # Proposés d'office, d'après la chronologie — 2026-11-26
+//! - sortis depuis le gel de YGOJSON ([`DEPUIS`]), annoncés compris, à la
+//!   précision de leur date — `October 2026` vaut pour tout le mois ;
+//! - d'une abréviation simple, deux à six capitales ou chiffres, qu'**aucune
+//!   autre** ligne ne porte : `BETB-S` (paquet bonus, lu avec son booster par
+//!   `numeros_absents`), `26TP-2` (volume), `VJMP` ou `26YA` (séries de
+//!   promotions sous un même préfixe) restent dehors ;
+//! - dont le code — l'abréviation suivie de `-JP` — n'apparaît **nulle part**
+//!   dans la base, ni en préfixe de locale ni en préfixe de numéro
+//!   ([`codes_ocg_de_la_base`]) ;
+//! - dont la Set list existe et porte ce code en majorité ([`retenir`],
+//!   [`code_du_set`]).
 //!
-//! La recherche à la main supposait qu'on sache le set sorti. Relevé du
-//! 2026-11-26 : douze sets OCG dans le cas de YAC1 — `WPP7`, `BETB`, `LPG2`,
-//! `26EP`, `UT01`, `26LP`, `DBGV`, `YAS1` à `YAS3`, `IMPH`, `VP26` —, que
-//! personne n'aurait vus. À la demande de l'utilisateur (« ok vas-y »),
-//! [`actualiser`] lit la page « Set chronology » de Yugipedia
-//! ([`ygo_sources::yugipedia::chronologie`], gardée une semaine dans le
-//! cache) et retient d'office, à l'ouverture de « Nouveau classeur », ses
-//! sets OCG ([`candidats`]) :
+//! # Ce qui ne peut pas entrer en conflit
 //!
-//! - sortis depuis le gel de YGOJSON ([`crate::sets_hors_base::DEPUIS`]) —
-//!   annoncés compris ; à la précision donnée, `October 2026` comptant pour
-//!   tout le mois ;
-//! - d'une abréviation simple, deux à six capitales ou chiffres, qui n'est
-//!   portée par **aucune autre** ligne : `BETB-S` (paquet bonus, lu avec son
-//!   booster par `numeros_absents`), `26TP-2` (volume), `VJMP` ou `26YA`
-//!   (séries de promotions sous un même préfixe) restent dehors ;
-//! - dont le code — l'abréviation suivie de `-JP` — n'est proposé ni par la
-//!   base ni par YGOPRODeck, ni déjà retenu.
+//! Un code que la base porte n'est jamais repris d'ici, y compris quand la
+//! base a été reconstruite après le calcul du fichier : le sélecteur filtre
+//! une seconde fois. Une base illisible, ou une chronologie qui ne donne plus
+//! aucun set OCG — page déplacée, structure changée —, n'écrit **pas** de
+//! fichier : la liste se viderait.
 //!
-//! Leurs Set lists se lisent ensuite d'un coup (cinquante par requête,
-//! [`ygo_sources::yugipedia::set_lists`]) : un set n'est retenu que si sa page
-//! existe et que la majorité de ses numéros portent bien ce code. Deux
-//! requêtes la première fois, puis plus rien tant que la chronologie est
-//! fraîche — la recherche à la main reste pour un set que la page n'a pas
-//! encore (`RV02`, sorti le 2026-11-21, n'y était pas le 2026-11-26).
+//! # Le code devient un nom de dossier
 //!
-//! # Ce qu'un code peut contenir
-//!
-//! Le code devient un nom de dossier, et il vient d'une page qu'on ne
-//! contrôle pas : il n'est retenu qu'à la forme `XXXX-JP` — deux à six
-//! lettres majuscules ou chiffres, un tiret, deux lettres ([`code_valide`]).
-//! Ni `..` ni séparateur de chemin n'y entre, à la lecture du fichier comme à
-//! la création.
+//! `bdd/classeur_creer/<code>/` : un code venu d'une source que l'appli ne
+//! contrôle pas n'est retenu qu'à la forme `XXXX-JP` — deux à six lettres
+//! majuscules ou chiffres, un tiret, deux lettres ([`code_valide`]). Ni `..`
+//! ni séparateur de chemin n'y entre, à l'écriture du fichier comme à sa
+//! relecture.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use ygo_core::paths::Paths;
+use ygo_sources::yugipedia::chronologie::SetChronologie;
 use ygo_sources::yugipedia::EntreeSetList;
 use ygo_sources::ClientHttp;
 
 use crate::error::{AppError, Result};
+use crate::sets_hors_base::DEPUIS;
 
 /// Nom du fichier, dans `bdd/`.
 pub const FICHIER: &str = "sets_yugipedia.json";
+
+/// Âge au-delà duquel le fichier est recalculé — la durée de cache de la
+/// chronologie, pour ne jamais demander plus souvent que le cache ne garde.
+pub const PEREMPTION: Duration = ygo_sources::cache::DUREE_CHRONOLOGIE;
 
 /// Préfixe des pages de Set list.
 const PREFIXE_PAGE: &str = "Set Card Lists:";
@@ -110,6 +109,10 @@ pub struct SetYugipedia {
     pub page: String,
     /// Numéros distincts de la page sous ce code.
     pub nb_cartes: usize,
+    /// Sortie, à la précision de la chronologie — `2026-09-26`, `2026-10`.
+    /// Vide dans un fichier écrit par la 2.0.17.
+    #[serde(default)]
+    pub sortie: String,
 }
 
 /// Le contenu du fichier.
@@ -117,24 +120,23 @@ pub struct SetYugipedia {
 struct Fichier {
     /// Format du fichier.
     version: u32,
+    /// La date de gel appliquée — absente d'un fichier de la 2.0.17, qui se
+    /// lit encore mais se recalcule.
+    #[serde(default)]
+    depuis: String,
     /// Les sets retenus, triés par code.
     sets: Vec<SetYugipedia>,
 }
 
-/// Ce qu'a donné une recherche.
+/// Un set de la chronologie à proposer, avant lecture de sa Set list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Recherche {
-    /// Le set est trouvé, et retenu.
-    Trouve(SetYugipedia),
-    /// Son code est déjà proposé par la base : rien n'est retenu.
-    DejaDansLaBase(String),
-    /// Aucune Set list OCG japonaise ne porte ce nom.
-    PageIntrouvable,
-    /// Plusieurs sets commencent ainsi, aucun ne porte exactement ce nom : les
-    /// voici, pour que l'utilisateur choisisse.
-    Plusieurs(Vec<String>),
-    /// La page ne donne aucun numéro japonais exploitable.
-    SansNumero(String),
+pub struct Candidat {
+    /// Code du classeur — `IMPH-JP`.
+    pub code: String,
+    /// Nom du set, titre de sa page — `Immortal Phoenix`.
+    pub nom: String,
+    /// Sortie, à la précision de la chronologie.
+    pub sortie: String,
 }
 
 /// Chemin du fichier.
@@ -186,236 +188,12 @@ pub fn nom_de_la_page(titre: &str) -> Option<&str> {
         .filter(|nom| !nom.is_empty())
 }
 
-/// La page à lire pour ce nom, parmi les titres que Yugipedia rend —
-/// fonction **pure**.
-///
-/// Le nom exact d'abord, sans égard à la casse ; à défaut, la seule page
-/// OCG-JP qui commence ainsi. Plusieurs pages et aucune exacte : `Err` rend
-/// leurs noms — « Original Artwork » ouvre aussi bien la Collection que les
-/// Duel Sets, et choisir à la place de l'utilisateur bâtirait le mauvais
-/// classeur. `Err` vide : aucune page.
-///
-/// ```
-/// use ygo_app::sets_yugipedia::choisir_page;
-/// let titres = vec![
-///     "Set Card Lists:Original Artwork Collection (OCG-JP)".to_owned(),
-///     "Set Card Lists:Original Artwork Duel Set: Yugi (OCG-JP)".to_owned(),
-/// ];
-/// assert_eq!(
-///     choisir_page(&titres, "original artwork collection"),
-///     Ok((titres[0].clone(), "Original Artwork Collection".to_owned()))
-/// );
-/// assert_eq!(
-///     choisir_page(&titres, "Original Artwork"),
-///     Err(vec![
-///         "Original Artwork Collection".to_owned(),
-///         "Original Artwork Duel Set: Yugi".to_owned(),
-///     ])
-/// );
-/// ```
-///
-/// # Errors
-///
-/// Les noms des pages candidates quand aucune ne s'impose.
-pub fn choisir_page(
-    titres: &[String],
-    nom: &str,
-) -> std::result::Result<(String, String), Vec<String>> {
-    let pages: Vec<(&String, &str)> = titres
-        .iter()
-        .filter_map(|t| nom_de_la_page(t).map(|n| (t, n)))
-        .collect();
-    let exacte = pages
-        .iter()
-        .find(|(_, n)| n.eq_ignore_ascii_case(nom.trim()));
-    match (exacte, pages.as_slice()) {
-        (Some((titre, n)), _) | (None, [(titre, n)]) => Ok(((*titre).clone(), (*n).to_owned())),
-        _ => Err(pages.iter().map(|(_, n)| (*n).to_owned()).collect()),
-    }
-}
-
-/// Le numéro de carte dont la fiche dira le set d'un code tapé —
-/// `yac1` → `YAC1-JP001` ; `None` si la saisie n'a pas la forme d'un code.
-///
-/// ```
-/// use ygo_app::sets_yugipedia::numero_du_code;
-/// assert_eq!(numero_du_code(" yac1 ").as_deref(), Some("YAC1-JP001"));
-/// assert_eq!(numero_du_code("YAC1-JP").as_deref(), Some("YAC1-JP001"));
-/// assert_eq!(numero_du_code("yac1-jpmb28").as_deref(), Some("YAC1-JPMB28"));
-/// assert_eq!(numero_du_code("Original Artwork Collection"), None);
-/// assert_eq!(numero_du_code("RA05-EN001"), None);
-/// ```
-#[must_use]
-pub fn numero_du_code(saisie: &str) -> Option<String> {
-    let saisie = saisie.trim().to_uppercase();
-    let (set, suite) = match saisie.split_once('-') {
-        Some((set, suite)) => (set, Some(suite)),
-        None => (saisie.as_str(), None),
-    };
-    let set_valide = (2..=6).contains(&set.len())
-        && set
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
-    if !set_valide {
-        return None;
-    }
-    match suite {
-        None | Some("JP") => Some(format!("{set}-JP001")),
-        Some(numero)
-            if numero.len() > 2
-                && numero.starts_with("JP")
-                && numero.bytes().all(|b| b.is_ascii_alphanumeric()) =>
-        {
-            Some(format!("{set}-{numero}"))
-        }
-        Some(_) => None,
-    }
-}
-
-/// Le set d'un numéro, lu dans le HTML rendu de la fiche de sa carte : la
-/// ligne du tableau des tirages (« Sortie | Numéro | Set | … ») dont une
-/// cellule est le numéro ; le set est la cellule suivante — fonction **pure**.
-///
-/// ```
-/// use ygo_app::sets_yugipedia::set_du_numero_html;
-/// let html = r#"<table><tr><th>Release</th><th>Number</th><th>Set</th></tr>
-/// <tr><td>2026-09-26</td><td><a href="/wiki/YAC1-JP001" title="YAC1-JP001">YAC1-JP001</a></td>
-/// <td><i><a href="/wiki/X" title="X">THE CHRONICLES DECK: A &amp; B</a></i></td></tr></table>"#;
-/// assert_eq!(
-///     set_du_numero_html(html, "yac1-jp001").as_deref(),
-///     Some("THE CHRONICLES DECK: A & B")
-/// );
-/// assert_eq!(set_du_numero_html(html, "YAC1-JP002"), None);
-/// ```
-#[must_use]
-pub fn set_du_numero_html(html: &str, numero: &str) -> Option<String> {
-    use ygo_sources::yugipedia::html as h;
-
-    let numero = numero.trim();
-    h::blocs(html, "tr").into_iter().find_map(|ligne| {
-        let cellules: Vec<String> = h::cellules(ligne, "td").into_iter().map(h::texte).collect();
-        let i = cellules
-            .iter()
-            .position(|c| c.eq_ignore_ascii_case(numero))?;
-        cellules.get(i + 1).filter(|set| !set.is_empty()).cloned()
-    })
-}
-
-/// Le set d'un numéro de carte, lu sur la fiche de sa carte — la page du
-/// numéro y redirige. `None` sans fiche (le numéro n'a pas de page) ou sans
-/// ligne pour ce numéro. Une requête.
-async fn set_par_numero(client: &ClientHttp, numero: &str) -> Result<Option<String>> {
-    Ok(ygo_sources::yugipedia::artwork::html_page(client, numero)
-        .await?
-        .and_then(|html| set_du_numero_html(&html, numero)))
-}
-
-/// Le code d'une Set list : le préfixe que porte la majorité de ses numéros
-/// japonais (`YAC1-JP001`, `YAC1-JPMB28` → `YAC1-JP`), et le nombre de ses
-/// numéros distincts — fonction **pure**. `None` sans numéro japonais, ou si
-/// le préfixe n'est pas un code sûr ([`code_valide`]).
-#[must_use]
-pub fn code_du_set(entrees: &[EntreeSetList]) -> Option<(String, usize)> {
-    let mut par_prefixe: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-    for e in entrees {
-        let numero = e.numero.trim().to_uppercase();
-        let prefixe = crate::numeros_absents::prefixe_numero(&numero);
-        // Un numéro sans rien après sa région n'en est pas un.
-        if !prefixe.ends_with("-JP") || numero.len() <= prefixe.len() {
-            continue;
-        }
-        par_prefixe.entry(prefixe).or_default().insert(numero);
-    }
-    // Le plus de numéros ; à égalité, le premier dans l'ordre des codes.
-    par_prefixe
-        .into_iter()
-        .max_by(|(pa, a), (pb, b)| a.len().cmp(&b.len()).then_with(|| pb.cmp(pa)))
-        .map(|(prefixe, numeros)| (prefixe, numeros.len()))
-        .filter(|(prefixe, _)| code_valide(prefixe))
-}
-
-/// Les sets retenus. Vide si le fichier manque ou ne se lit pas ; un code
-/// qui n'a pas la forme attendue n'en sort jamais.
-#[must_use]
-pub fn lire(paths: &Paths) -> Vec<SetYugipedia> {
-    std::fs::read(chemin(paths))
-        .ok()
-        .and_then(|octets| serde_json::from_slice::<Fichier>(&octets).ok())
-        .filter(|f| f.version == 1)
-        .map(|f| {
-            f.sets
-                .into_iter()
-                .filter(|s| code_valide(&s.code))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Le set retenu sous ce code, s'il l'est.
-#[must_use]
-pub fn trouver(paths: &Paths, code: &str) -> Option<SetYugipedia> {
-    let code = code.trim().to_uppercase();
-    lire(paths).into_iter().find(|s| s.code == code)
-}
-
-/// Retient un set — le remplace s'il l'était déjà —, d'un renommage.
-///
-/// # Errors
-///
-/// Si le code n'a pas la forme attendue, ou si `bdd/` n'accepte pas
-/// l'écriture.
-pub fn retenir(paths: &Paths, set: &SetYugipedia) -> Result<()> {
-    retenir_tous(paths, std::slice::from_ref(set))
-}
-
-/// Retient plusieurs sets d'une écriture — chacun remplace un set déjà retenu
-/// sous son code.
-///
-/// # Errors
-///
-/// Si un code n'a pas la forme attendue — rien n'est alors écrit —, ou si le
-/// fichier ne s'écrit pas.
-pub fn retenir_tous(paths: &Paths, nouveaux: &[SetYugipedia]) -> Result<()> {
-    if let Some(refuse) = nouveaux.iter().find(|s| !code_valide(&s.code)) {
-        return Err(AppError::Creation(format!(
-            "code de set refusé : « {} »",
-            refuse.code
-        )));
-    }
-    let mut sets = lire(paths);
-    sets.retain(|s| !nouveaux.iter().any(|n| n.code == s.code));
-    sets.extend(nouveaux.iter().cloned());
-    sets.sort_by(|a, b| a.code.cmp(&b.code));
-    let dossier = paths.bdd();
-    std::fs::create_dir_all(&dossier)?;
-    let octets = serde_json::to_vec_pretty(&Fichier { version: 1, sets })?;
-    let mut tmp = tempfile::NamedTempFile::new_in(&dossier)?;
-    std::io::Write::write_all(&mut tmp, &octets)?;
-    tmp.persist(chemin(paths)).map_err(|e| e.error)?;
-    Ok(())
-}
-
-/// Le code est-il déjà proposé par la base — ou par YGOPRODeck ?
-fn deja_propose(paths: &Paths, code: &str) -> bool {
-    crate::selecteur::lister(paths, false)
-        .is_ok_and(|sets| sets.iter().any(|s| s.code == code && !s.via_yugipedia))
-}
-
-/// Un set de la chronologie à proposer d'office.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidat {
-    /// Code du classeur — `IMPH-JP`.
-    pub code: String,
-    /// Nom du set, titre de sa page — `Immortal Phoenix`.
-    pub nom: String,
-}
-
-/// Les sets OCG de la chronologie à proposer d'office — fonction **pure**.
+/// Les sets OCG de la chronologie à proposer — fonction **pure**.
 ///
 /// Retient une ligne sortie le jour de `depuis` ou après (à la précision de sa
 /// date), d'abréviation simple et unique dans la chronologie, dont le code
-/// n'est pas dans `exclus` — ce que la base, YGOPRODeck et le fichier
-/// proposent déjà. Un code n'est rendu qu'une fois, dans l'ordre de la page.
+/// n'est pas dans `exclus` — ceux que la base porte. Un code n'est rendu
+/// qu'une fois, dans l'ordre de la page.
 ///
 /// ```
 /// use std::collections::HashSet;
@@ -436,15 +214,15 @@ pub struct Candidat {
 /// let retenus = candidats(&chronologie, &base, "2026-04-07");
 /// assert_eq!(retenus.len(), 1);
 /// assert_eq!(retenus[0].code, "IMPH-JP");
+/// assert_eq!(retenus[0].sortie, "2026-10-31");
 /// ```
 #[must_use]
 pub fn candidats(
-    chronologie: &[ygo_sources::yugipedia::chronologie::SetChronologie],
+    chronologie: &[SetChronologie],
     exclus: &HashSet<String>,
     depuis: &str,
 ) -> Vec<Candidat> {
-    let mut occurrences: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
     for ligne in chronologie {
         *occurrences
             .entry(ligne.abreviation.trim().to_uppercase())
@@ -476,6 +254,7 @@ pub fn candidats(
             retenus.push(Candidat {
                 code,
                 nom: nom.to_owned(),
+                sortie: sortie.to_owned(),
             });
         }
     }
@@ -492,123 +271,234 @@ fn pages_possibles(nom: &str) -> Vec<String> {
     titres
 }
 
-/// Retient d'office les sets OCG récents de la chronologie Yugipedia que rien
-/// ne propose encore ([`candidats`]) — sur un fil de fond, jamais sur celui
-/// du rendu. Rend les sets ajoutés.
-///
-/// `proposes` : les codes que la liste montre déjà hors Yugipedia — base et
-/// YGOPRODeck. Deux requêtes au plus (la chronologie, gardée une semaine ; les
-/// Set lists des candidats, cinquante par requête, gardées trente jours) ;
-/// aucune quand la chronologie est fraîche et ne donne rien de neuf.
-///
-/// # Errors
-///
-/// Si Yugipedia ne répond pas, ou si le fichier ne s'écrit pas : rien n'est
-/// alors retenu, et le prochain passage recommence.
-pub async fn actualiser(
-    paths: &Paths,
-    client: &ClientHttp,
-    proposes: &HashSet<String>,
-) -> Result<Vec<SetYugipedia>> {
-    use ygo_sources::yugipedia::{self, chronologie};
-
-    let chronologie = chronologie::lire(client)
-        .await
-        .map_err(|e| AppError::Creation(format!("chronologie Yugipedia : {e}")))?;
-    let mut exclus = proposes.clone();
-    exclus.extend(lire(paths).into_iter().map(|s| s.code));
-    let candidats = candidats(&chronologie, &exclus, crate::sets_hors_base::DEPUIS);
-    if candidats.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut titres: Vec<String> = candidats
-        .iter()
-        .flat_map(|c| pages_possibles(&c.nom))
-        .collect();
-    titres.dedup();
-    let lues = yugipedia::set_lists(client, &titres)
-        .await
-        .map_err(|e| AppError::Creation(format!("Set lists Yugipedia : {e}")))?;
-
-    let mut nouveaux = Vec::new();
-    for candidat in &candidats {
-        let Some((page, entrees)) = pages_possibles(&candidat.nom)
-            .iter()
-            .find_map(|t| lues.get(t))
-        else {
-            tracing::debug!(code = %candidat.code, nom = %candidat.nom,
-                "set de la chronologie sans Set list OCG-JP");
+/// Le code d'une Set list : le préfixe que porte la majorité de ses numéros
+/// japonais (`YAC1-JP001`, `YAC1-JPMB28` → `YAC1-JP`), et le nombre de ses
+/// numéros distincts — fonction **pure**. `None` sans numéro japonais, ou si
+/// le préfixe n'est pas un code sûr ([`code_valide`]).
+#[must_use]
+pub fn code_du_set(entrees: &[EntreeSetList]) -> Option<(String, usize)> {
+    let mut par_prefixe: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    for e in entrees {
+        let numero = e.numero.trim().to_uppercase();
+        let prefixe = crate::numeros_absents::prefixe_numero(&numero);
+        // Un numéro sans rien après sa région n'en est pas un.
+        if !prefixe.ends_with("-JP") || numero.len() <= prefixe.len() {
             continue;
-        };
-        match code_du_set(entrees) {
-            Some((code, nb_cartes)) if code == candidat.code => nouveaux.push(SetYugipedia {
-                code,
-                nom: nom_de_la_page(page).unwrap_or(&candidat.nom).to_owned(),
-                page: page.clone(),
-                nb_cartes,
-            }),
-            autre => tracing::debug!(code = %candidat.code, lu = ?autre,
-                "Set list d'un autre code : set laissé à la recherche"),
         }
+        par_prefixe.entry(prefixe).or_default().insert(numero);
     }
-    if !nouveaux.is_empty() {
-        retenir_tous(paths, &nouveaux)?;
-        let codes: Vec<&str> = nouveaux.iter().map(|s| s.code.as_str()).collect();
-        tracing::info!(sets = nouveaux.len(), codes = ?codes,
-            "sets OCG récents retenus d'après la chronologie Yugipedia");
-    }
-    Ok(nouveaux)
+    // Le plus de numéros ; à égalité, le premier dans l'ordre des codes.
+    par_prefixe
+        .into_iter()
+        .max_by(|(pa, a), (pb, b)| a.len().cmp(&b.len()).then_with(|| pb.cmp(pa)))
+        .map(|(prefixe, numeros)| (prefixe, numeros.len()))
+        .filter(|(prefixe, _)| code_valide(prefixe))
 }
 
-/// Cherche sur Yugipedia la Set list OCG japonaise d'un set, par son code
-/// (`YAC1`) ou par son nom anglais, et retient le set.
+/// Les sets retenus parmi les candidats, d'après leurs Set lists — fonction
+/// **pure** : la page existe (sous le nom du set, ou sans « (set) ») et la
+/// majorité de ses numéros porte le code du candidat. Triés par code.
+#[must_use]
+pub fn retenir(
+    candidats: &[Candidat],
+    lues: &HashMap<String, (String, Vec<EntreeSetList>)>,
+) -> Vec<SetYugipedia> {
+    let mut sets: Vec<SetYugipedia> = candidats
+        .iter()
+        .filter_map(|candidat| {
+            let Some((page, entrees)) = pages_possibles(&candidat.nom)
+                .iter()
+                .find_map(|t| lues.get(t))
+            else {
+                tracing::debug!(code = %candidat.code, nom = %candidat.nom,
+                    "set de la chronologie sans Set list OCG-JP");
+                return None;
+            };
+            match code_du_set(entrees) {
+                Some((code, nb_cartes)) if code == candidat.code => Some(SetYugipedia {
+                    code,
+                    nom: nom_de_la_page(page).unwrap_or(&candidat.nom).to_owned(),
+                    page: page.clone(),
+                    nb_cartes,
+                    sortie: candidat.sortie.clone(),
+                }),
+                autre => {
+                    tracing::debug!(code = %candidat.code, lu = ?autre,
+                        "Set list d'un autre code : set écarté");
+                    None
+                }
+            }
+        })
+        .collect();
+    sets.sort_by(|a, b| a.code.cmp(&b.code));
+    sets
+}
+
+/// Les codes OCG que la base porte, en préfixe de locale ou de numéro —
+/// `RV01-JP`, ou `AW02-JP` pour `AW02-JPM01`.
 ///
-/// Un code se lit d'abord sur la fiche de son premier numéro
-/// ([`numero_du_code`], [`set_du_numero_html`]) ; sans fiche, la saisie est
-/// cherchée comme un nom. Deux à trois requêtes, gardées trente jours dans le
-/// cache comme toute réponse Yugipedia : chercher deux fois la même chose ne
-/// coûte rien de plus.
+/// Les deux sources, comme [`crate::sets_hors_base::codes_de_la_base`] : une
+/// locale japonaise sans préfixe (« World Premiere Pack 2026 », coquille vide
+/// de YGOJSON) ne compte pas ; des numéros, s'il y en a, comptent.
 ///
 /// # Errors
 ///
-/// Si Yugipedia ne répond pas, ou si le fichier ne s'écrit pas.
-pub async fn chercher(paths: &Paths, client: &ClientHttp, saisie: &str) -> Result<Recherche> {
-    use ygo_sources::yugipedia;
+/// Si la base ne se lit pas.
+pub fn codes_ocg_de_la_base(conn: &Connection) -> Result<HashSet<String>> {
+    const SQL: &str = "\
+        SELECT UPPER(SUBSTR(prefix, 1, INSTR(UPPER(prefix), '-JP') + 2)) \
+        FROM set_locales WHERE INSTR(UPPER(COALESCE(prefix, '')), '-JP') > 0 \
+        UNION \
+        SELECT UPPER(SUBSTR(set_code, 1, INSTR(UPPER(set_code), '-JP') + 2)) \
+        FROM set_prints WHERE INSTR(UPPER(COALESCE(set_code, '')), '-JP') > 0";
+    let mut requete = conn.prepare(SQL)?;
+    let codes = requete
+        .query_map([], |l| l.get::<_, String>(0))?
+        .collect::<std::result::Result<HashSet<String>, _>>()?;
+    Ok(codes)
+}
 
-    let saisie = saisie.trim();
-    if saisie.is_empty() {
-        return Ok(Recherche::PageIntrouvable);
+/// Les candidats de la chronologie que la base n'a pas — sans réseau.
+///
+/// # Errors
+///
+/// Chronologie vide — page déplacée ou devenue illisible —, base illisible,
+/// ou base sans aucun code OCG : rien ne doit alors être écrit, sans quoi la
+/// liste se viderait ou proposerait des doublons.
+pub fn candidats_hors_base(paths: &Paths, chronologie: &[SetChronologie]) -> Result<Vec<Candidat>> {
+    if chronologie.is_empty() {
+        return Err(AppError::Creation(
+            "la chronologie Yugipedia ne donne aucun set OCG — liste précédente gardée".to_owned(),
+        ));
     }
-    let nom = match numero_du_code(saisie) {
-        Some(numero) => set_par_numero(client, &numero)
-            .await?
-            .unwrap_or_else(|| saisie.to_owned()),
-        None => saisie.to_owned(),
-    };
-    let nom = nom.as_str();
-    let titres = yugipedia::resoudre_pages(client, nom, Some("OCG-JP")).await?;
-    let (titre, nom_page) = match choisir_page(&titres, nom) {
-        Ok(choix) => choix,
-        Err(noms) if noms.is_empty() => return Ok(Recherche::PageIntrouvable),
-        Err(noms) => return Ok(Recherche::Plusieurs(noms)),
-    };
-    let (entrees, _) = yugipedia::lire_set_list(client, &titre).await?;
-    let Some((code, nb_cartes)) = code_du_set(&entrees) else {
-        return Ok(Recherche::SansNumero(titre));
-    };
-    if deja_propose(paths, &code) {
-        return Ok(Recherche::DejaDansLaBase(code));
+    let conn = ygo_db::connexion::ouvrir_lecture_seule(paths.cardinfo_db())
+        .map_err(|e| AppError::Creation(format!("cardinfo.db illisible : {e}")))?;
+    let codes = codes_ocg_de_la_base(&conn)?;
+    if codes.is_empty() {
+        return Err(AppError::Creation(
+            "cardinfo.db ne déclare aucun set OCG — liste des sets OCG hors base non calculée"
+                .to_owned(),
+        ));
     }
-    let set = SetYugipedia {
-        code,
-        nom: nom_page,
-        page: titre,
-        nb_cartes,
+    Ok(candidats(chronologie, &codes, DEPUIS))
+}
+
+/// Les sets retenus. Vide si le fichier manque ou ne se lit pas ; un code
+/// qui n'a pas la forme attendue n'en sort jamais.
+#[must_use]
+pub fn lire(paths: &Paths) -> Vec<SetYugipedia> {
+    std::fs::read(chemin(paths))
+        .ok()
+        .and_then(|octets| serde_json::from_slice::<Fichier>(&octets).ok())
+        .filter(|f| f.version == 1)
+        .map(|f| {
+            f.sets
+                .into_iter()
+                .filter(|s| code_valide(&s.code))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Le set retenu sous ce code, s'il l'est.
+#[must_use]
+pub fn trouver(paths: &Paths, code: &str) -> Option<SetYugipedia> {
+    let code = code.trim().to_uppercase();
+    lire(paths).into_iter().find(|s| s.code == code)
+}
+
+/// Le fichier est-il à recalculer : absent, illisible, d'un autre format ou
+/// d'une autre date de gel, plus vieux que [`PEREMPTION`], ou plus ancien que
+/// la base — la règle de [`crate::sets_hors_base::a_rafraichir`].
+#[must_use]
+pub fn a_rafraichir(paths: &Paths) -> bool {
+    let fichier = chemin(paths);
+    let Ok(meta) = std::fs::metadata(&fichier) else {
+        return true;
     };
-    retenir(paths, &set)?;
-    tracing::info!(code = %set.code, nom = %set.nom, cartes = set.nb_cartes,
-        "set OCG trouvé sur Yugipedia — retenu pour la création");
-    Ok(Recherche::Trouve(set))
+    let Ok(modifie) = meta.modified() else {
+        return true;
+    };
+    let perime = SystemTime::now()
+        .duration_since(modifie)
+        .is_ok_and(|age| age > PEREMPTION);
+    let base_plus_recente = std::fs::metadata(paths.cardinfo_db())
+        .and_then(|m| m.modified())
+        .is_ok_and(|base| base > modifie);
+    let lisible = std::fs::read(&fichier)
+        .ok()
+        .and_then(|o| serde_json::from_slice::<Fichier>(&o).ok())
+        .is_some_and(|f| f.version == 1 && f.depuis == DEPUIS);
+    perime || base_plus_recente || !lisible
+}
+
+/// Écrit la liste entière, d'un renommage : jamais un fichier à moitié.
+///
+/// # Errors
+///
+/// Si un code n'a pas la forme attendue — rien n'est alors écrit —, ou si
+/// `bdd/` n'accepte pas l'écriture.
+pub fn ecrire(paths: &Paths, sets: &[SetYugipedia]) -> Result<()> {
+    if let Some(refuse) = sets.iter().find(|s| !code_valide(&s.code)) {
+        return Err(AppError::Creation(format!(
+            "code de set refusé : « {} »",
+            refuse.code
+        )));
+    }
+    let dossier = paths.bdd();
+    std::fs::create_dir_all(&dossier)?;
+    let mut sets = sets.to_vec();
+    sets.sort_by(|a, b| a.code.cmp(&b.code));
+    let contenu = Fichier {
+        version: 1,
+        depuis: DEPUIS.to_owned(),
+        sets,
+    };
+    let octets = serde_json::to_vec_pretty(&contenu)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&dossier)?;
+    std::io::Write::write_all(&mut tmp, &octets)?;
+    tmp.persist(chemin(paths)).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Recalcule `bdd/sets_yugipedia.json` d'après la chronologie Yugipedia et
+/// rend la liste écrite — l'équivalent de
+/// [`crate::sets_hors_base::rafraichir`]. Deux requêtes au plus : la
+/// chronologie (gardée une semaine), puis les Set lists des candidats d'un
+/// coup (gardées trente jours).
+///
+/// # Errors
+///
+/// Chronologie muette ou illisible, base illisible ou sans code OCG, Set
+/// lists non lues, fichier non écrit : la liste précédente reste.
+pub async fn rafraichir(paths: &Paths, client: &ClientHttp) -> Result<Vec<SetYugipedia>> {
+    let chronologie = ygo_sources::yugipedia::chronologie::lire(client)
+        .await
+        .map_err(|e| AppError::Creation(format!("chronologie Yugipedia : {e}")))?;
+    // La base est lue et refermée avant toute autre attente réseau.
+    let candidats = candidats_hors_base(paths, &chronologie)?;
+    let lues = if candidats.is_empty() {
+        HashMap::new()
+    } else {
+        let mut titres: Vec<String> = candidats
+            .iter()
+            .flat_map(|c| pages_possibles(&c.nom))
+            .collect();
+        titres.dedup();
+        ygo_sources::yugipedia::set_lists(client, &titres)
+            .await
+            .map_err(|e| AppError::Creation(format!("Set lists Yugipedia : {e}")))?
+    };
+    let sets = retenir(&candidats, &lues);
+    ecrire(paths, &sets)?;
+    tracing::info!(
+        sets = sets.len(),
+        candidats = candidats.len(),
+        chronologie = chronologie.len(),
+        depuis = DEPUIS,
+        "sets OCG hors base : liste recalculée d'après la chronologie Yugipedia"
+    );
+    Ok(sets)
 }
 
 #[cfg(test)]
@@ -616,7 +506,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use super::*;
-    use ygo_sources::yugipedia::chronologie::SetChronologie;
 
     fn entree(numero: &str) -> EntreeSetList {
         EntreeSetList {
@@ -633,7 +522,49 @@ mod tests {
             nom: nom.to_owned(),
             page: format!("Set Card Lists:{nom} (OCG-JP)"),
             nb_cartes: 100,
+            sortie: "2026-09-26".to_owned(),
         }
+    }
+
+    fn ligne(abr: &str, nom: &str, sortie: Option<&str>) -> SetChronologie {
+        SetChronologie {
+            abreviation: abr.to_owned(),
+            nom: nom.to_owned(),
+            genre: "Booster pack".to_owned(),
+            sortie: sortie.map(str::to_owned),
+        }
+    }
+
+    fn candidat(code: &str, nom: &str) -> Candidat {
+        Candidat {
+            code: code.to_owned(),
+            nom: nom.to_owned(),
+            sortie: "2026-10".to_owned(),
+        }
+    }
+
+    /// Une base minimale : `RV01-JP` en locale (en minuscules), `AW02-JPM01`
+    /// en numéro seul, une coquille vide (locale japonaise sans préfixe) et
+    /// un set TCG.
+    fn installation() -> (tempfile::TempDir, Paths) {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::depuis_racine(tmp.path());
+        std::fs::create_dir_all(paths.bdd()).unwrap();
+        let conn = Connection::open(paths.cardinfo_db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE set_locales (id INTEGER PRIMARY KEY, set_uuid TEXT, \
+                                       prefix TEXT, language TEXT);
+             CREATE TABLE set_prints (id INTEGER PRIMARY KEY, set_locale_id INTEGER, \
+                                      card_uuid TEXT, set_code TEXT);
+             INSERT INTO set_locales VALUES (1, 'a', 'rv01-jp', 'jp');
+             INSERT INTO set_locales VALUES (2, 'b', '', 'jp');
+             INSERT INTO set_locales VALUES (3, 'c', NULL, 'jp');
+             INSERT INTO set_locales VALUES (4, 'd', 'RA05-EN', 'en');
+             INSERT INTO set_prints VALUES (1, 9, 'x', 'AW02-JPM01');
+             INSERT INTO set_prints VALUES (2, 4, 'y', 'RA05-EN001');",
+        )
+        .unwrap();
+        (tmp, paths)
     }
 
     /// YAC1 : les numéros MANGA-STYLE (`YAC1-JPMB28`) comptent sous le même
@@ -666,52 +597,11 @@ mod tests {
         assert_eq!(code_du_set(&[]), None);
     }
 
-    /// Le tableau rendu des tirages d'une fiche (`wikitable sortable card-list
-    /// cts`, relevé sur la fiche d'*Exodia the Obliterator*, YAC1-JP001, le
-    /// 2026-11-26) : la cellule qui suit le numéro est le set, balises et
-    /// entités ôtées ; une ligne d'en-tête ou d'un autre numéro n'en dit rien.
-    #[test]
-    fn le_set_se_lit_dans_le_tableau_rendu_des_tirages() {
-        let html = "<div><h2>OCG sets</h2><table class=\"wikitable\">\n\
-            <tr><th>Release</th><th>Number</th><th>Set</th><th>Japanese name</th><th>Rarity</th></tr>\n\
-            <tr><td>2025-06-28</td><td><a href=\"/wiki/TTP1-JP001\">TTP1-JP001</a></td>\
-            <td><i><a href=\"/wiki/T\">Tactical-Try Pack: Dark Magic / HERO / Mikanko</a></i></td>\
-            <td lang=\"ja\">ＴＡＣＴＩＣＡＬ</td><td>Ultra Rare</td></tr>\n\
-            <tr><td>2026-09-26</td><td><a href=\"/wiki/YAC1-JP048\" class=\"mw-redirect\" title=\"YAC1-JP048\">YAC1-JP048</a></td>\
-            <td><a href=\"/wiki/Original_Artwork_Collection\" title=\"Original Artwork Collection\"><i>Original Artwork Collection</i></a></td>\
-            <td lang=\"ja\"><ruby lang=\"ja\"><rb>ＯＲＩＧＩＮＡＬ</rb><rp>（</rp><rt>オリジナル</rt><rp>）</rp></ruby></td>\
-            <td><a href=\"/wiki/Ultra_Rare\" title=\"Ultra Rare\">Ultra Rare</a><br><a href=\"/wiki/Secret_Rare\" title=\"Secret Rare\">Secret Rare</a></td></tr>\n\
-            </table></div>";
-        assert_eq!(
-            set_du_numero_html(html, "YAC1-JP048").as_deref(),
-            Some("Original Artwork Collection")
-        );
-        assert_eq!(
-            set_du_numero_html(html, "TTP1-JP001").as_deref(),
-            Some("Tactical-Try Pack: Dark Magic / HERO / Mikanko")
-        );
-        assert_eq!(
-            set_du_numero_html(html, "Number"),
-            None,
-            "un en-tête n'est pas une cellule"
-        );
-        assert_eq!(set_du_numero_html(html, "YAC1-JP001"), None);
-    }
-
-    fn ligne(abr: &str, nom: &str, sortie: Option<&str>) -> SetChronologie {
-        SetChronologie {
-            abreviation: abr.to_owned(),
-            nom: nom.to_owned(),
-            genre: "Booster pack".to_owned(),
-            sortie: sortie.map(str::to_owned),
-        }
-    }
-
     /// Le relevé du 2026-11-26, en petit : les sets récents d'abréviation
     /// simple sont proposés ; le paquet bonus, le volume, la série de
     /// promotions, le set de la base, le set d'avant le gel, celui sans date
-    /// et celui déjà retenu restent dehors. Un mois seul compte pour tout le
-    /// mois.
+    /// et celui sans abréviation restent dehors. Un mois seul compte pour
+    /// tout le mois.
     #[test]
     fn la_chronologie_propose_les_sets_ocg_recents_absents() {
         let chronologie = vec![
@@ -749,7 +639,7 @@ mod tests {
             ligne("XYZ9", "Sans date", None),
             ligne("", "Sans abréviation", Some("2026-08-01")),
         ];
-        let exclus: HashSet<String> = ["RV01-JP", "YAC1-JP", "VJMP-JP"]
+        let exclus: HashSet<String> = ["RV01-JP", "VJMP-JP"]
             .iter()
             .map(|c| (*c).to_owned())
             .collect();
@@ -757,35 +647,9 @@ mod tests {
             .into_iter()
             .map(|c| c.code)
             .collect();
-        assert_eq!(codes, ["TH01-JP", "WPP7-JP", "BETB-JP", "YAS1-JP"]);
-    }
-
-    /// Plusieurs sets écrits à la fois : chacun remplace l'ancien de son code,
-    /// et un seul code hors forme fait tout refuser.
-    #[test]
-    fn plusieurs_sets_se_retiennent_d_une_ecriture() {
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = Paths::depuis_racine(tmp.path());
-        retenir(&paths, &set("YAC1-JP", "Original Artwork Collection")).unwrap();
-        retenir_tous(
-            &paths,
-            &[
-                set("IMPH-JP", "Immortal Phoenix"),
-                set("BETB-JP", "Beyond the Brave"),
-            ],
-        )
-        .unwrap();
-        let codes: Vec<String> = lire(&paths).into_iter().map(|s| s.code).collect();
-        assert_eq!(codes, ["BETB-JP", "IMPH-JP", "YAC1-JP"]);
-        assert!(retenir_tous(
-            &paths,
-            &[set("UT01-JP", "Utility Selection"), set("../X", "X")]
-        )
-        .is_err());
         assert_eq!(
-            lire(&paths).len(),
-            3,
-            "rien n'est écrit quand un code est refusé"
+            codes,
+            ["TH01-JP", "WPP7-JP", "BETB-JP", "YAC1-JP", "YAS1-JP"]
         );
     }
 
@@ -803,48 +667,150 @@ mod tests {
         assert_eq!(pages_possibles("Immortal Phoenix").len(), 1);
     }
 
-    /// Le code se tape comme dans la liste — `yac1`, `YAC1-JP` — ou en numéro
-    /// complet ; un nom, un numéro anglais ou un code trop long n'en sont pas.
+    /// Les Set lists décident : un set dont la page manque, ou dont les
+    /// numéros portent un autre code, n'est pas retenu ; un homonyme se
+    /// trouve sans « (set) » ; la sortie suit ; le tri est par code.
     #[test]
-    fn seuls_les_codes_donnent_un_numero() {
-        assert_eq!(numero_du_code("yac1").as_deref(), Some("YAC1-JP001"));
-        assert_eq!(numero_du_code("MAMO").as_deref(), Some("MAMO-JP001"));
-        assert_eq!(numero_du_code("YAC1-JP001").as_deref(), Some("YAC1-JP001"));
-        assert_eq!(numero_du_code("Original"), None, "plus de six lettres");
-        assert_eq!(numero_du_code("Dark Magician"), None);
-        assert_eq!(numero_du_code("YAC1-EN001"), None);
-        assert_eq!(numero_du_code("YAC1-JP-01"), None);
-        assert_eq!(numero_du_code("../X"), None);
+    fn les_set_lists_decident_des_sets_retenus() {
+        let candidats = vec![
+            candidat("WPP7-JP", "World Premiere Pack 2026"),
+            candidat("IMPH-JP", "Immortal Phoenix"),
+            candidat("TW01-JP", "Terminal World (set)"),
+            candidat("XXXX-JP", "Page absente"),
+            candidat("ABCD-JP", "Autre code"),
+        ];
+        let page = |nom: &str| format!("Set Card Lists:{nom} (OCG-JP)");
+        let mut lues = HashMap::new();
+        for (nom, numeros) in [
+            (
+                "World Premiere Pack 2026",
+                vec![entree("WPP7-JP001"), entree("WPP7-JP002")],
+            ),
+            ("Immortal Phoenix", vec![entree("IMPH-JP001")]),
+            ("Terminal World", vec![entree("TW01-JP001")]),
+            ("Autre code", vec![entree("EFGH-JP001")]),
+        ] {
+            lues.insert(page(nom), (page(nom), numeros));
+        }
+        let sets = retenir(&candidats, &lues);
+        let resume: Vec<(&str, &str, usize, &str)> = sets
+            .iter()
+            .map(|s| {
+                (
+                    s.code.as_str(),
+                    s.nom.as_str(),
+                    s.nb_cartes,
+                    s.sortie.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            resume,
+            [
+                ("IMPH-JP", "Immortal Phoenix", 1, "2026-10"),
+                ("TW01-JP", "Terminal World", 1, "2026-10"),
+                ("WPP7-JP", "World Premiere Pack 2026", 2, "2026-10"),
+            ]
+        );
     }
 
+    /// Les codes OCG de la base viennent des préfixes de locale et des
+    /// numéros ; une coquille vide et un set TCG n'en donnent pas.
     #[test]
-    fn le_fichier_fait_l_aller_retour_et_remplace_un_code_deja_retenu() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::depuis_racine(dir.path());
+    fn les_codes_ocg_de_la_base_viennent_des_locales_et_des_numeros() {
+        let (_tmp, paths) = installation();
+        let conn = Connection::open(paths.cardinfo_db()).unwrap();
+        let codes = codes_ocg_de_la_base(&conn).unwrap();
+        let attendus: HashSet<String> = ["RV01-JP", "AW02-JP"]
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect();
+        assert_eq!(codes, attendus);
+    }
+
+    /// Les candidats écartent ce que la base porte ; une chronologie vide ou
+    /// une base absente ne donnent rien à écrire.
+    #[test]
+    fn les_candidats_ecartent_la_base_et_refusent_une_chronologie_vide() {
+        let (_tmp, paths) = installation();
+        let chronologie = vec![
+            ligne("RV01", "Revolution Booster", Some("2026-05-30")),
+            ligne("IMPH", "Immortal Phoenix", Some("2026-10-31")),
+        ];
+        let codes: Vec<String> = candidats_hors_base(&paths, &chronologie)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.code)
+            .collect();
+        assert_eq!(codes, ["IMPH-JP"]);
+        assert!(candidats_hors_base(&paths, &[]).is_err());
+
+        let absente = tempfile::tempdir().unwrap();
+        let sans_base = Paths::depuis_racine(absente.path());
+        assert!(candidats_hors_base(&sans_base, &chronologie).is_err());
+    }
+
+    /// Le fichier s'écrit en entier et se relit ; une nouvelle écriture le
+    /// remplace ; un fichier frais ne se recalcule pas, un absent si.
+    #[test]
+    fn le_fichier_s_ecrit_en_entier_et_se_relit() {
+        let (_tmp, paths) = installation();
         assert!(lire(&paths).is_empty());
-        retenir(&paths, &set("YAC1-JP", "Original Artwork Collection")).unwrap();
-        retenir(&paths, &set("AAAA-JP", "Another Set")).unwrap();
-        let mut plus_fourni = set("YAC1-JP", "Original Artwork Collection");
-        plus_fourni.nb_cartes = 130;
-        retenir(&paths, &plus_fourni).unwrap();
-        let sets = lire(&paths);
-        assert_eq!(sets.len(), 2);
-        assert_eq!(sets[0].code, "AAAA-JP");
-        assert_eq!(trouver(&paths, " yac1-jp ").unwrap().nb_cartes, 130);
-        assert!(trouver(&paths, "YAC2-JP").is_none());
+        assert!(a_rafraichir(&paths), "un fichier absent est à calculer");
+        ecrire(
+            &paths,
+            &[
+                set("YAC1-JP", "Original Artwork Collection"),
+                set("AAAA-JP", "Another Set"),
+            ],
+        )
+        .unwrap();
+        let codes: Vec<String> = lire(&paths).into_iter().map(|s| s.code).collect();
+        assert_eq!(codes, ["AAAA-JP", "YAC1-JP"]);
+        assert!(
+            !a_rafraichir(&paths),
+            "un fichier frais ne se recalcule pas"
+        );
+        assert_eq!(
+            trouver(&paths, " yac1-jp ").unwrap().nom,
+            "Original Artwork Collection"
+        );
+
+        ecrire(&paths, &[set("IMPH-JP", "Immortal Phoenix")]).unwrap();
+        let codes: Vec<String> = lire(&paths).into_iter().map(|s| s.code).collect();
+        assert_eq!(codes, ["IMPH-JP"], "le recalcul remplace la liste");
+        assert!(trouver(&paths, "YAC1-JP").is_none());
+    }
+
+    /// Un fichier de la 2.0.17 — sans date de gel ni sortie — se lit encore
+    /// (la création des classeurs déjà retenus continue) mais se recalcule.
+    #[test]
+    fn un_fichier_de_la_2_0_17_se_lit_et_se_recalcule() {
+        let (_tmp, paths) = installation();
+        std::fs::write(
+            chemin(&paths),
+            r#"{"version":1,"sets":[{"code":"YAC1-JP","nom":"Original Artwork Collection",
+                "page":"Set Card Lists:Original Artwork Collection (OCG-JP)","nb_cartes":70}]}"#,
+        )
+        .unwrap();
+        assert_eq!(trouver(&paths, "YAC1-JP").unwrap().nb_cartes, 70);
+        assert!(a_rafraichir(&paths));
     }
 
     /// Un code hors forme n'est ni écrit, ni relu d'un fichier modifié à la
     /// main : il deviendrait un nom de dossier.
     #[test]
     fn un_code_hors_forme_n_entre_ni_ne_sort() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::depuis_racine(dir.path());
-        assert!(retenir(&paths, &set("../X-JP", "Piège")).is_err());
-        std::fs::create_dir_all(paths.bdd()).unwrap();
+        let (_tmp, paths) = installation();
+        assert!(ecrire(
+            &paths,
+            &[set("YAC1-JP", "Original"), set("../X-JP", "Piège")]
+        )
+        .is_err());
+        assert!(!chemin(&paths).exists(), "rien n'est écrit");
         std::fs::write(
             chemin(&paths),
-            r#"{"version":1,"sets":[
+            r#"{"version":1,"depuis":"2026-04-07","sets":[
                 {"code":"..\\..\\X-JP","nom":"Piège","page":"p","nb_cartes":1},
                 {"code":"YAC1-JP","nom":"Original Artwork Collection","page":"p","nb_cartes":100}
             ]}"#,

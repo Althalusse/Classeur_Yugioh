@@ -428,6 +428,12 @@ pub enum Evenement {
         /// Lignes retirées : une rareté que ni Yugipedia ni la base
         /// n'attestent (`force-SMW`, 2026-10-23).
         raretes: usize,
+        /// Numéros ajoutés au numéro déduit de leur place dans la Set list,
+        /// comptés aussi dans `numeros` (`YAC1-JP071`, 2026-11-27).
+        deduits: usize,
+        /// Numéros déduits que Yugipedia a confirmés, ou corrigés d'après
+        /// elle.
+        confirmes: usize,
     },
     /// Le contrôle complet est terminé.
     Controle {
@@ -709,11 +715,13 @@ impl Etat {
                 illustrations,
                 artworks,
                 raretes,
+                deduits,
+                confirmes,
             } => {
                 self.en_cours.remove(CODE_NUMEROS_ABSENTS);
                 self.etape.remove(CODE_NUMEROS_ABSENTS);
                 let mut message = match (*numeros, *illustrations, *artworks) {
-                    (0, 0, 0) if *raretes == 0 => {
+                    (0, 0, 0) if *raretes == 0 && *confirmes == 0 => {
                         "Classeurs vérifiés sur Yugipedia — rien à rattraper".to_owned()
                     }
                     (0, 0, 0) => "Classeurs vérifiés sur Yugipedia".to_owned(),
@@ -726,8 +734,18 @@ impl Etat {
                          dans {classeurs} classeur(s)"
                     ),
                 };
+                if *deduits > 0 {
+                    message.push_str(&format!(
+                        " ; dont {deduits} au numéro déduit de la Set list, marqué « * »"
+                    ));
+                }
                 if *numeros > 0 && *illustrations > 0 {
                     message.push_str(&format!(" ; {illustrations} image(s) corrigée(s)"));
+                }
+                if *confirmes > 0 {
+                    message.push_str(&format!(
+                        " ; {confirmes} numéro(s) déduit(s) désormais donné(s) par Yugipedia"
+                    ));
                 }
                 if *artworks > 0 {
                     message.push_str(&format!(" ; {artworks} artwork(s) ajouté(s)"));
@@ -1786,6 +1804,8 @@ fn executer_maj(
                 || numeros.illustrations > 0
                 || numeros.artworks > 0
                 || numeros.raretes_ecartees > 0
+                || numeros.confirmes > 0
+                || numeros.renumerotes > 0
             {
                 signaler(Evenement::NumerosAbsents {
                     numeros: numeros.numeros,
@@ -1795,6 +1815,8 @@ fn executer_maj(
                     illustrations: numeros.illustrations,
                     artworks: numeros.artworks,
                     raretes: numeros.raretes_ecartees,
+                    deduits: numeros.deduits,
+                    confirmes: numeros.confirmes + numeros.renumerotes,
                 });
             }
             confier_images(numeros.touches, images, signaler);
@@ -2019,6 +2041,8 @@ fn numeros_absents_partout(
         illustrations: bilan.illustrations,
         artworks: bilan.artworks,
         raretes: bilan.raretes_ecartees,
+        deduits: bilan.deduits,
+        confirmes: bilan.confirmes + bilan.renumerotes,
     });
     confier_images(bilan.touches, images, signaler);
     bilan.echecs
@@ -2552,6 +2576,8 @@ mod tests {
             illustrations: 0,
             artworks: 0,
             raretes: 0,
+            deduits: 0,
+            confirmes: 0,
         });
         let dernier = etat.dernier().unwrap();
         assert!(
@@ -2575,6 +2601,8 @@ mod tests {
             illustrations: 0,
             artworks: 0,
             raretes: 1,
+            deduits: 0,
+            confirmes: 0,
         });
         let dernier = etat.dernier().unwrap();
         assert!(
@@ -2597,6 +2625,8 @@ mod tests {
             illustrations: 6,
             artworks: 4,
             raretes: 0,
+            deduits: 0,
+            confirmes: 0,
         });
         let dernier = etat.dernier().unwrap();
         assert!(
@@ -2604,6 +2634,44 @@ mod tests {
             "{dernier}"
         );
         assert!(dernier.contains("4 artwork(s) ajouté(s)"), "{dernier}");
+    }
+
+    /// `YAC1` (2026-11-27) : trente numéros déduits ajoutés, puis, le jour où
+    /// Yugipedia les publie, leur confirmation — les deux se lisent.
+    #[test]
+    fn le_bilan_dit_les_numeros_deduits() {
+        let mut etat = Etat::default();
+        etat.appliquer(&Evenement::NumerosAbsents {
+            numeros: 30,
+            lignes: 60,
+            classeurs: 1,
+            introuvables: 0,
+            illustrations: 0,
+            artworks: 60,
+            raretes: 0,
+            deduits: 30,
+            confirmes: 0,
+        });
+        let dernier = etat.dernier().unwrap();
+        assert!(dernier.contains("30 numéro(s) ajouté(s)"), "{dernier}");
+        assert!(dernier.contains("dont 30 au numéro déduit"), "{dernier}");
+        etat.appliquer(&Evenement::NumerosAbsents {
+            numeros: 0,
+            lignes: 0,
+            classeurs: 1,
+            introuvables: 0,
+            illustrations: 0,
+            artworks: 0,
+            raretes: 0,
+            deduits: 0,
+            confirmes: 30,
+        });
+        let dernier = etat.dernier().unwrap();
+        assert!(!dernier.contains("rien à rattraper"), "{dernier}");
+        assert!(
+            dernier.contains("30 numéro(s) déduit(s) désormais donné(s) par Yugipedia"),
+            "{dernier}"
+        );
     }
 
     /// Le bilan du contrôle dit ce qui a été corrigé, ce qui reste à revoir,

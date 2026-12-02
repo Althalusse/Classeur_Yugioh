@@ -244,6 +244,13 @@ pub async fn mettre_a_jour(
     if let Err(e) = crate::sets_hors_base::rafraichir(paths, client).await {
         tracing::warn!(erreur = %e, "sets hors base : liste non recalculée");
     }
+    // Leurs pendants OCG, que YGOPRODeck ignore : même logique, d'après la
+    // chronologie Yugipedia (cf. `sets_yugipedia`, 2026-11-27). Deux requêtes
+    // au plus, la chronologie gardée une semaine ; l'échec laisse la liste
+    // précédente et n'arrête rien.
+    if let Err(e) = crate::sets_yugipedia::rafraichir(paths, client).await {
+        tracing::warn!(erreur = %e, "sets OCG hors base : liste non recalculée");
+    }
     // Une nouvelle base peut porter de nouvelles adresses d'image : c'est le
     // moment de retenter ce que la source primaire avait refusé (demande du
     // 2026-10-02). Rien ne part ici — les images suivent à l'ouverture.

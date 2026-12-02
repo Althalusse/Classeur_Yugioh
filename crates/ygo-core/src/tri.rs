@@ -46,6 +46,27 @@
 //! donc **un seul rang commun**, placé après les originales, et la rareté
 //! reprend la main.
 //!
+//! # Une carte qui n'existe qu'en versions — écart au Python, 2026-11-28
+//!
+//! Un seul rang pour **toutes** les externes confond aussi les versions d'une
+//! carte qui n'a ni originale ni scan nu : les Manga-Style de `YAC1`,
+//! Monochrome et Couleur, chacune en Ultra et en Secret Rare, sortaient
+//! « Ultra Monochrome, Ultra Couleur, Secret Monochrome, Secret Couleur » —
+//! la version ignorée, alors que l'artwork passe avant la rareté (« le tri
+//! des raretés ne prend pas en compte la version Couleur »).
+//!
+//! Quand chaque ligne d'un groupe est un scan qui nomme sa version
+//! ([`CarteTriable::illustration`] : le suffixe du fichier, sans rareté ni
+//! édition, jamais vide), chaque version a son rang, dans l'ordre où elles se
+//! présentent : Ultra Monochrome, Secret Monochrome, Ultra Couleur, Secret
+//! Couleur.
+//!
+//! Dès qu'une originale ou un scan nu sert de référence, rien ne change : les
+//! illustrations alternatives de `RA04` (`AA`, `AA2`…) et les Overframe de
+//! `LOCR-JP` ou de `MAMO` (dont le `-EA` redit l'`extended_art`) restent
+//! rangés comme avant, par rareté — vérifié sur les 24 classeurs du poste,
+//! seuls les 30 Manga-Style de `YAC1-JP` bougent.
+//!
 //! # Deux défauts divergents, reproduits
 //!
 //! Une rareté absente de `rarity_config.json` vaut `9999` au tri (elle finit
@@ -87,6 +108,17 @@ pub trait CarteTriable {
 
     /// La carte est-elle un Overframe (`extended_art = 1`) ?
     fn extended_art(&self) -> bool;
+
+    /// L'illustration que montre une image **externe**, quand on la connaît :
+    /// le suffixe de son scan (`""` pour le scan nu, `AA`,
+    /// `MangaStyle-Color`…), sans rareté ni édition — 2026-11-28.
+    ///
+    /// Dans un groupe dont chaque ligne nomme ainsi sa version, chaque
+    /// version a son rang d'artwork (cf. l'en-tête du module). `None` — le
+    /// défaut — laisse les externes ensemble, comme en Python.
+    fn illustration(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Carte réduite aux cinq champs du tri.
@@ -139,6 +171,9 @@ impl<T: CarteTriable> CarteTriable for &T {
     }
     fn extended_art(&self) -> bool {
         (*self).extended_art()
+    }
+    fn illustration(&self) -> Option<&str> {
+        (*self).illustration()
     }
 }
 
@@ -240,30 +275,59 @@ pub fn cle_numero(set_code: &str) -> CleNumero<'_> {
 ///   rangs, même quand il partage l'identifiant d'image de la version normale
 ///   (cas OCG courant) ;
 /// - les images **externes** (identifiant négatif) partagent **un seul rang**,
-///   placé après les originales. Voir la raison en tête de module.
+///   placé après les originales. Voir la raison en tête de module ;
+/// - sauf dans un groupe dont **chaque ligne** est un scan qui nomme sa
+///   version ([`CarteTriable::illustration`], 2026-11-28) : une version, un
+///   rang, dans l'ordre où elles se présentent.
 pub fn rangs_artwork<C: CarteTriable>(cartes: &[C]) -> Vec<usize> {
+    type Groupe<'a> = (&'a str, &'a str, bool);
     // Groupe → identifiants d'image rencontrés, triés (BTreeSet reproduit le
     // `sorted()` du Python sans passe supplémentaire).
-    let mut groupes: HashMap<(&str, &str, bool), BTreeSet<i64>> = HashMap::new();
+    let mut groupes: HashMap<Groupe<'_>, BTreeSet<i64>> = HashMap::new();
+    // Groupe → ses versions, dans l'ordre d'arrivée ; `None` dès qu'une ligne
+    // n'en nomme pas — une originale, un scan nu, une adresse inconnue : la
+    // référence existe, les externes restent ensemble.
+    let mut versions: HashMap<Groupe<'_>, Option<Vec<&str>>> = HashMap::new();
     for c in cartes {
-        groupes
-            .entry((c.nom(), c.set_code(), c.extended_art()))
-            .or_default()
-            .insert(c.card_image_id());
+        let groupe = (c.nom(), c.set_code(), c.extended_art());
+        groupes.entry(groupe).or_default().insert(c.card_image_id());
+        let version = c
+            .illustration()
+            .filter(|v| c.card_image_id() < 0 && !v.is_empty());
+        let vues = versions.entry(groupe).or_insert_with(|| Some(Vec::new()));
+        match version {
+            None => *vues = None,
+            Some(v) => {
+                if let Some(vues) = vues {
+                    if !vues.iter().any(|x| x.eq_ignore_ascii_case(v)) {
+                        vues.push(v);
+                    }
+                }
+            }
+        }
     }
 
     cartes
         .iter()
         .map(|c| {
-            let ids = match groupes.get(&(c.nom(), c.set_code(), c.extended_art())) {
+            let groupe = (c.nom(), c.set_code(), c.extended_art());
+            let ids = match groupes.get(&groupe) {
                 Some(ids) => ids,
                 // Inatteignable : le groupe vient d'être inséré pour chaque carte.
                 None => return 0,
             };
             let img = c.card_image_id();
             if img < 0 {
-                // Toutes les externes après toutes les originales, ensemble.
-                ids.range(0..).count()
+                // Une carte qui n'existe qu'en versions : une par rang. Le
+                // groupe n'a pas d'originale, le premier rang est 0.
+                let rang_de_la_version = versions
+                    .get(&groupe)
+                    .and_then(Option::as_ref)
+                    .zip(c.illustration())
+                    .and_then(|(vues, v)| vues.iter().position(|x| x.eq_ignore_ascii_case(v)));
+                // Sinon, toutes les externes après toutes les originales,
+                // ensemble.
+                rang_de_la_version.unwrap_or_else(|| ids.range(0..).count())
             } else {
                 // Rang = nombre d'originales strictement plus petites.
                 ids.range(0..img).count()
@@ -471,6 +535,118 @@ mod tests {
             ("Prismatic Secret Rare", 10),
             ("Grand Master Rare", 43),
         ])
+    }
+
+    /// Une carte dont on connaît l'illustration du scan.
+    struct Scan(Carte, Option<&'static str>);
+
+    impl CarteTriable for Scan {
+        fn nom(&self) -> &str {
+            self.0.nom()
+        }
+        fn set_code(&self) -> &str {
+            self.0.set_code()
+        }
+        fn rarete(&self) -> &str {
+            self.0.rarete()
+        }
+        fn card_image_id(&self) -> i64 {
+            self.0.card_image_id()
+        }
+        fn extended_art(&self) -> bool {
+            self.0.extended_art()
+        }
+        fn illustration(&self) -> Option<&str> {
+            self.1
+        }
+    }
+
+    /// `YAC1-JP080` (2026-11-28) : Monochrome et Couleur, chacune en Ultra et
+    /// en Secret Rare, toutes en scan — un fichier, donc un identifiant, par
+    /// ligne. Dans l'ordre de la requête : Secret puis Ultra, Monochrome
+    /// d'abord.
+    #[test]
+    fn les_versions_d_une_carte_sans_reference_ont_chacune_leur_rang() {
+        let mono = Some("MangaStyle-Monochrome");
+        let couleur = Some("MangaStyle-Color");
+        let gaia = |rarete: &str, img: i64, illustration| {
+            Scan(
+                carte("Gaia", "YAC1-JP080", rarete, img, false),
+                illustration,
+            )
+        };
+        let cartes = [
+            gaia("Secret Rare", -861_581_007, mono),
+            gaia("Secret Rare", -568_066_380, couleur),
+            gaia("Ultra Rare", -1_414_553_327, mono),
+            gaia("Ultra Rare", -1_140_001_143, couleur),
+        ];
+        assert_eq!(rangs_artwork(&cartes), [0, 1, 0, 1]);
+        let ordre = ordre_de_tri(&cartes, ORDRE_TRI_DEFAUT, &priorites());
+        assert_eq!(
+            ordre,
+            [2, 0, 3, 1],
+            "Ultra Mono, Secret Mono, Ultra Couleur, Secret Couleur"
+        );
+
+        // Sans l'illustration : un seul rang, la rareté décide — le Python.
+        let sans: Vec<Scan> = cartes.iter().map(|s| Scan(s.0.clone(), None)).collect();
+        assert_eq!(rangs_artwork(&sans), [0, 0, 0, 0]);
+        assert_eq!(
+            ordre_de_tri(&sans, ORDRE_TRI_DEFAUT, &priorites()),
+            [2, 3, 0, 1]
+        );
+    }
+
+    /// Une référence — scan nu ou originale — garde les externes ensemble :
+    /// les illustrations alternatives de `RA04-EN106`, les Overframe de
+    /// `LOCR-JP001` (`-EA` y redit l'`extended_art`) ne bougent pas.
+    #[test]
+    fn une_reference_garde_les_externes_ensemble() {
+        let ra04 = |rarete: &str, img: i64, illustration| {
+            Scan(
+                carte("Dark Magician", "RA04-EN106", rarete, img, false),
+                illustration,
+            )
+        };
+        let alternatives = [
+            ra04("Platinum Secret Rare", -38_646_588, Some("")),
+            ra04("Quarter Century Secret Rare", -277_634_242, Some("AA5")),
+            ra04("Platinum Secret Rare", -937_470_019, Some("AA")),
+            ra04("Quarter Century Secret Rare", -367_771_525, Some("AA")),
+        ];
+        assert_eq!(rangs_artwork(&alternatives), [0, 0, 0, 0]);
+
+        let locr = |rarete: &str, img: i64, illustration| {
+            Scan(
+                carte("Dragon", "LOCR-JP001", rarete, img, true),
+                illustration,
+            )
+        };
+        let overframe = [
+            Scan(
+                carte("Dragon", "LOCR-JP001", "Ultra Rare", 30_397_786, false),
+                None,
+            ),
+            locr("Prismatic Secret Rare", -117_544_476, Some("")),
+            locr("Grand Master Rare", -773_089_896, Some("")),
+            locr("Ultra Rare", -37_412_837, Some("EA")),
+        ];
+        assert_eq!(rangs_artwork(&overframe), [0, 0, 0, 0]);
+
+        // Une originale suffit : ses versions restent ensemble, après elle.
+        let avec_originale = [
+            Scan(carte("Gaia", "YAC1-JP080", "Ultra Rare", 100, false), None),
+            Scan(
+                carte("Gaia", "YAC1-JP080", "Secret Rare", -5, false),
+                Some("M"),
+            ),
+            Scan(
+                carte("Gaia", "YAC1-JP080", "Ultra Rare", -6, false),
+                Some("C"),
+            ),
+        ];
+        assert_eq!(rangs_artwork(&avec_originale), [0, 1, 1]);
     }
 
     #[test]

@@ -1,0 +1,114 @@
+{{Set page header}}
+
+{{Set list|region=JP|rarities=Ultra Rare, Secret Rare|print=New as Manga-Style|
+YAC1-JP001; Exodia the Obliterator;; New
+YAC1-JP001; Exodia the Obliterator; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP002; Perfect Eclosion - Perfectly Ultimate Great Moth;; New
+YAC1-JP002; Perfect Eclosion - Perfectly Ultimate Great Moth; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP003; Harpie Lady - Elegant Egotist;; New
+YAC1-JP003; Harpie Lady - Elegant Egotist; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP004; Blue-Eyes Ultimate Dragon, the God-Surpassing Servant;; New
+YAC1-JP004; Blue-Eyes Ultimate Dragon, the God-Surpassing Servant; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP005; Barrel Dragon the Machine Dragon;; New
+YAC1-JP005; Barrel Dragon the Machine Dragon; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP006; Relinquished the Wicked Eye of Illusion;; New
+YAC1-JP006; Relinquished the Wicked Eye of Illusion; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP007; Dark Necrofear, the Ruler of Demise;; New
+YAC1-JP007; Dark Necrofear, the Ruler of Demise; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP008; Gilford the Lightning, the Warrior of Thunderbolts;; New
+YAC1-JP008; Gilford the Lightning, the Warrior of Thunderbolts; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP009; Dark Paladin - Wave-Motion;; New
+YAC1-JP009; Dark Paladin - Wave-Motion; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP010; Silent Magician, the Silent Fighter;; New
+YAC1-JP010; Silent Magician, the Silent Fighter; Ultra Rare, Prismatic Secret Rare, Grand Master Rare; New // description::(extended art)
+YAC1-JP011; Penalty Game "GREED, the Illusion of Avarice"; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP012; Zombyra; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP013; Evil Dragon Cards - Earth Dragon; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP014; Evil Dragon Cards - Metal Dragon; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP015; Super Critical; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP016; Field Power Bonus (card); Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP017; Aroma Strategy; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP018; King of Yamimado; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP019; Attribute Rejection; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP020; Knight of Twin Swords; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP021; Flashforce Sword; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP022; Archfiend of Gilfer - Flame Attack; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP023; Gearfried the Steel Knight; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP024; Spell Card "Enemy Controller"; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP025; Final Journey of the Soul; Ultra Rare, Secret Rare, Prismatic Secret Rare; New
+YAC1-JP026; Black Luster Soldier (Normal); Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP027; Red-Eyes Black Fullmetal Dragon; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP028; Heart of the Blue-Eyes; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP029; Sengenjin Wakes from a Millennium; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP030; Gandora-G the Dragon of Destruction; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP031; Dark Magician the Magician of Black Magic; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP032; Red-Eyes Metal Claws Dragon; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+YAC1-JP033; Metalflame Swordsman; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP034; Golem that Guards the Millennium Treasures; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP035; Dark Magician Girl the Magician's Apprentice; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP036; Big-Winged Berfomet; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP037; Shield of the Millennium Dynasty; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP038; Gazelle the King of Mythical Claws; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+YAC1-JP039; Epsilon The Magnet Warrior; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP040; Gadget Trio; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+YAC1-JP041; Silent Magician Zero; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP042; Magician's Rod; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP043; Beta The Electromagnet Warrior; Super Rare, Secret Rare; Reprint
+YAC1-JP044; Metal Illusionist; Super Rare, Secret Rare; Reprint
+YAC1-JP045; Illusion of Chaos; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP046; The Unstoppable Exodia Incarnate; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP047; Chimera the Illusion Beast; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+YAC1-JP048; Dark Magician of Destruction; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP049; Cyber Slash Harpie Lady; Super Rare, Secret Rare, Prismatic Secret Rare, Ultimate Rare; Reprint
+YAC1-JP050; Spirit with Eyes of Blue; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+YAC1-JP051; Burst Stream of Destruction; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP052; Bond Between Teacher and Student; Super Rare, Secret Rare; Reprint
+YAC1-JP053; Dark Burning Attack; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP054; Ties That Bind; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP055; Millennium Ankh; Super Rare, Secret Rare; Reprint
+YAC1-JP056; Roar of the Blue-Eyed Dragons; Super Rare, Secret Rare, Prismatic Secret Rare, Ultimate Rare; Reprint
+YAC1-JP057; Dark Burning Magic; Super Rare, Secret Rare, Prismatic Secret Rare, Ultimate Rare; Reprint
+YAC1-JP058; Soul Servant; Super Rare, Secret Rare; Reprint
+YAC1-JP059; Secrets of Dark Magic; Super Rare, Secret Rare; Reprint
+YAC1-JP060; Chimera Fusion; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+YAC1-JP061; Turn Silence; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP062; Future Silence; Super Rare, Secret Rare, Prismatic Secret Rare, Collector's Rare; Reprint
+YAC1-JP063; Spell Card "Monster Reborn"; Super Rare, Secret Rare, Prismatic Secret Rare, Ultimate Rare; Reprint
+YAC1-JP064; The Gaze of Timaeus; Super Rare, Secret Rare, Ultimate Rare; Reprint
+YAC1-JP065; Mausoleum of White; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+YAC1-JP066; Wedju Temple; Super Rare, Secret Rare; Reprint
+YAC1-JP067; Dark Magical Circle; Super Rare, Secret Rare; Reprint
+YAC1-JP068; Shining Sarcophagus; Super Rare, Secret Rare, Collector's Rare; Reprint
+YAC1-JP069; Exxod Fires of Rage; Super Rare, Secret Rare; Reprint
+YAC1-JP070; Max Metalmorph; Super Rare, Secret Rare, Prismatic Secret Rare; Reprint
+; Dark Magician //description::(Manga-Style)
+; Red-Eyes Black Dragon //description::(Manga-Style)
+; Blue-Eyes White Dragon //description::(Manga-Style)
+; Mystical Elf //description::(Manga-Style)
+; Baby Dragon //description::(Manga-Style)
+; Winged Dragon, Guardian of the Fortress #1 //description::(Manga-Style)
+; Skull Servant //description::(Manga-Style)
+; Two-Headed King Rex //description::(Manga-Style)
+; Saggi the Dark Clown //description::(Manga-Style)
+; Gaia The Fierce Knight //description::(Manga-Style)
+; Illusionist Faceless Mage //description::(Manga-Style)
+; Harpie Lady //description::(Manga-Style)
+; Gyakutenno Megami //description::(Manga-Style)
+; Zoa //description::(Manga-Style)
+; Jinzo //description::(Manga-Style)
+; Insect Queen //description::(Manga-Style)
+; Buster Blader //description::(Manga-Style)
+; Revival Jam //description::(Manga-Style)
+; The Legendary Fisherman //description::(Manga-Style)
+; Blade Knight //description::(Manga-Style)
+; Lava Golem //description::(Manga-Style)
+; Marshmallon //description::(Manga-Style)
+; Swords of Revealing Light //description::(Manga-Style)
+; Harpie's Feather Duster //description::(Manga-Style)
+; Scapegoat //description::(Manga-Style)
+; Polymerization //description::(Manga-Style)
+; Fiend's Sanctuary //description::(Manga-Style)
+; Mirror Force //description::(Manga-Style)
+; Magic Cylinder //description::(Manga-Style)
+; Exchange of the Spirit //description::(Manga-Style)
+}}

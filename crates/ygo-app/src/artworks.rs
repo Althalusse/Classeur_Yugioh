@@ -857,7 +857,7 @@ const COLONNES_HERITEES: &str = "card_uuid, set_code, rarity, rarity_code, set_n
 ///
 /// Rend `None` si aucune ligne du numéro n'existe : sans source, rien à
 /// hériter, et le Python ne crée rien.
-fn inserer_ligne(
+pub(crate) fn inserer_ligne(
     conn: &Connection,
     set_code: &str,
     rarete: &str,

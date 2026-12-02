@@ -95,6 +95,25 @@ pub struct Carte {
     pub is_custom: bool,
     /// Overframe / art étendu.
     pub extended_art: bool,
+    /// Numéro déduit de sa place dans la Set list, que Yugipedia ne donne
+    /// pas encore ([`crate::numeros_deduits`], 2026-11-27).
+    pub numero_deduit: bool,
+    /// L'illustration que montre une image **externe** : le suffixe de son
+    /// scan Yugipedia (`""`, `AA`, `MangaStyle-Color`…, cf.
+    /// [`ygo_sources::yugipedia::artwork::suffixe`]) ; `None` pour une image
+    /// d'YGOPRODeck ou une adresse qui n'est pas un scan. Le tri range à part
+    /// chaque version d'une carte qui n'existe qu'en versions
+    /// ([`CarteTriable::illustration`], 2026-11-28).
+    pub illustration: Option<String>,
+}
+
+impl Carte {
+    /// Le numéro tel que l'écran le montre : `YAC1-JP071*` s'il est déduit.
+    /// Le tri, les liens et l'export gardent `set_code`, nu.
+    #[must_use]
+    pub fn numero_affiche(&self) -> String {
+        crate::numeros_deduits::affiche(&self.set_code, self.numero_deduit)
+    }
 }
 
 impl CarteTriable for Carte {
@@ -113,6 +132,21 @@ impl CarteTriable for Carte {
     fn extended_art(&self) -> bool {
         self.extended_art
     }
+    fn illustration(&self) -> Option<&str> {
+        self.illustration.as_deref()
+    }
+}
+
+/// L'illustration d'une image externe, lue dans le nom de son scan
+/// Yugipedia : `None` pour une image d'YGOPRODeck (identifiant positif) ou
+/// une adresse qui n'est pas un scan.
+fn illustration_du_scan(card_image_id: i64, url: Option<&str>, set_code: &str) -> Option<String> {
+    use ygo_sources::yugipedia::artwork;
+    if card_image_id >= 0 {
+        return None;
+    }
+    let fichier = crate::scans::scan_de(url?)?;
+    Some(artwork::suffixe(&fichier, &artwork::prefixe_set(set_code)))
 }
 
 /// Le nom de fichier d'une URL d'image.
@@ -150,6 +184,24 @@ pub fn fichier_depuis_url(url: &str) -> Option<String> {
 /// Une carte s'affiche si elle a **une image** — URL ou identifiant — ou si
 /// c'est un **ajout manuel**. Ce dernier cas couvre les artworks que
 /// l'utilisateur a ajoutés volontairement sans image.
+///
+/// # L'ordre d'entrée — 2026-11-27
+///
+/// Le tri est stable : deux lignes que ses critères ne départagent pas
+/// (deux versions d'une même rareté, la Monochrome et la Couleur d'un
+/// Manga-Style) gardent l'ordre de la requête. `rowid` y est donc écrit en
+/// dernier — l'ordre de création, celui où la galerie range les versions ;
+/// SQLite le suivait déjà sur les 24 classeurs du poste, il est désormais
+/// garanti.
+///
+/// # Une version, un artwork — 2026-11-28
+///
+/// Une image externe dit quelle illustration elle montre — le suffixe de son
+/// scan ([`Carte::illustration`]). Une carte qui n'existe qu'en versions, ni
+/// originale ni scan nu — les Manga-Style de `YAC1` —, range chacune à part :
+/// Ultra Monochrome, Secret Monochrome, Ultra Couleur, Secret Couleur, dans
+/// l'ordre de la requête, celui de la galerie. Ailleurs, rien ne change
+/// (`ygo_core::tri`).
 pub fn charger(
     conn: &Connection,
     francais: bool,
@@ -187,21 +239,29 @@ pub fn charger(
                 COALESCE(sort_order, 0), {expression_custom}, {expression_ext} \
          FROM cards \
          WHERE {affichees} \
-         ORDER BY sort_order, rarity"
+         ORDER BY sort_order, rarity, rowid"
     );
 
+    // Les numéros déduits : une petite lecture de `meta`, une fois.
+    let deduits = crate::numeros_deduits::marques(conn);
     let mut requete = conn.prepare(&sql)?;
     let cartes: Vec<Carte> = requete
         .query_map([], |l| {
             let url: Option<String> = l.get(1)?;
             let card_image_id: Option<i64> = l.get(7)?;
             let retenue = ygo_core::image_source::url_image(source, url.as_deref(), card_image_id);
+            let set_code = l.get::<_, Option<String>>(4)?.unwrap_or_default();
             Ok(Carte {
                 rowid: l.get(0)?,
                 fichier_image: retenue.as_deref().and_then(fichier_depuis_url),
+                illustration: illustration_du_scan(
+                    card_image_id.unwrap_or(0),
+                    url.as_deref(),
+                    &set_code,
+                ),
                 nom: l.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 rarete: l.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                set_code: l.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                set_code,
                 possedee: l.get::<_, Option<i64>>(5)?.unwrap_or(0) != 0,
                 set_name: l.get::<_, Option<String>>(6)?.unwrap_or_default(),
                 card_image_id: card_image_id.unwrap_or(0),
@@ -209,8 +269,15 @@ pub fn charger(
                 sort_order: l.get::<_, Option<i64>>(9)?.unwrap_or(0),
                 is_custom: l.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
                 extended_art: l.get::<_, Option<i64>>(11)?.unwrap_or(0) != 0,
+                numero_deduit: false,
             })
         })?
+        .map(|carte| {
+            carte.map(|mut c| {
+                c.numero_deduit = deduits.contains(&c.set_code.trim().to_uppercase());
+                c
+            })
+        })
         .collect::<rusqlite::Result<_>>()?;
 
     Ok(ygo_core::tri::trier(cartes, ordre, priorites))
@@ -1361,6 +1428,53 @@ mod tests {
     )]
 
     use super::*;
+
+    /// La version que montre un scan : ce que le tri range à part
+    /// (2026-11-28).
+    #[test]
+    fn l_illustration_se_lit_dans_le_nom_du_scan() {
+        let yugipedia = |f: &str| format!("https://ms.yugipedia.com//c/c0/{f}");
+        let manga = illustration_du_scan(
+            -762_218_058,
+            Some(&yugipedia(
+                "DarkMagician-YAC1-JP-ScR-MangaStyle-Monochrome.png",
+            )),
+            "YAC1-JP071",
+        )
+        .unwrap();
+        assert!(
+            manga.eq_ignore_ascii_case("MangaStyle-Monochrome"),
+            "{manga}"
+        );
+        assert_eq!(
+            illustration_du_scan(
+                -117_544_476,
+                Some(&yugipedia(
+                    "BlueEyesWhiteDragontheWhitePhantomBeast-LOCR-JP-PScR.png"
+                )),
+                "LOCR-JP001",
+            )
+            .as_deref(),
+            Some(""),
+            "le scan nu"
+        );
+        let scan = yugipedia("DarkMagician-YAC1-JP-UR-MangaStyle-Color.png");
+        assert_eq!(
+            illustration_du_scan(46_986_414, Some(&scan), "YAC1-JP071"),
+            None,
+            "une originale n'en a pas"
+        );
+        assert_eq!(
+            illustration_du_scan(
+                -5,
+                Some("https://images.ygoprodeck.com/images/cards/46986414.jpg"),
+                "LOB-EN005"
+            ),
+            None,
+            "pas un scan"
+        );
+        assert_eq!(illustration_du_scan(-5, None, "LOB-EN005"), None);
+    }
 
     /// Un classeur jetable avec sa table `meta`.
     fn classeur_vide() -> (tempfile::TempDir, std::path::PathBuf) {

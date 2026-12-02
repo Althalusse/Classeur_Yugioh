@@ -1092,8 +1092,8 @@ pub async fn creer(
 
     // ── Un set OCG que seule Yugipedia connaît — 2026-11-26 ─────────────
     //
-    // Ni la base ni YGOPRODeck : la table dit `Impossible`. Si l'utilisateur
-    // a trouvé le set sur Yugipedia (cf. `sets_yugipedia`), sa Set list suffit.
+    // Ni la base ni YGOPRODeck : la table dit `Impossible`. Si la chronologie
+    // Yugipedia l'a fait retenir (cf. `sets_yugipedia`), sa Set list suffit.
     if matches!(decision, Decision::Impossible(_)) {
         if let Some(set) = crate::sets_yugipedia::trouver(paths, &code) {
             return creer_depuis_yugipedia(paths, client, &set, avec_artworks).await;
@@ -1514,7 +1514,7 @@ pub async fn completer_artworks(
 
     let chemin_db = paths.classeur_db(code);
     let chemin_db = chemin_db.as_path();
-    let (bilan, replis) = {
+    let (mut bilan, replis) = {
         let conn = ygo_db::connexion::ouvrir(chemin_db)?;
         match crate::artworks::passe(&conn, client, "", reference).await? {
             crate::artworks::Issue::Fait { bilan, replis, .. } => (bilan, replis),
@@ -1557,7 +1557,12 @@ pub async fn completer_artworks(
     // passe comme `images_tirage` ont pu donner à un numéro le scan d'un
     // autre (`RA04-EN002`, 2026-10-18). Son échec ne coûte pas la passe.
     let galerie = match crate::galerie::realigner(paths, client, code).await {
-        Ok(g) => g.posees,
+        Ok(g) => {
+            // Les versions d'une carte sans numéro (`YAC1-JP071` Couleur,
+            // 2026-11-27) sont des lignes créées, comme celles de la passe.
+            bilan.ajoutes += g.creees;
+            g.posees
+        }
         Err(e) => {
             tracing::warn!(classeur = %code, erreur = %e, "galerie du set non lue");
             0

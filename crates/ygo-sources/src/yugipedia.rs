@@ -79,6 +79,11 @@ pub struct EntreeSetList {
     pub extended_art: bool,
     /// Ce qui suit `//` sur la ligne, nettoyé de ses espaces.
     pub note: String,
+    /// Le numéro manquait à la ligne et a été **déduit** de sa place dans la
+    /// page ([`structure::deduire_numeros`], 2026-11-27) : `YAC1-JP071` pour
+    /// le premier des trente Manga-Style que la Set list liste sans numéro.
+    #[serde(default)]
+    pub numero_deduit: bool,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -240,6 +245,13 @@ fn regex_lien() -> &'static regex::Regex {
 /// carte sans colonne de raretés hérite alors de `rarities=`. C'est ce qui
 /// rend les Set lists lisibles, et ce qui rend leur parsing sensible à
 /// l'ordre.
+///
+/// # Écart au Python — 2026-11-27
+///
+/// Une page dont les **dernières** lignes n'ont pas de numéro — les trente
+/// Manga-Style d'`Original Artwork Collection`, après `YAC1-JP070` — reçoit
+/// leurs numéros de [`structure::deduire_numeros`], marqués
+/// [`EntreeSetList::numero_deduit`]. Toute autre page sort telle quelle.
 pub fn parse_set_list(wikitext: &str) -> Vec<EntreeSetList> {
     let mut cartes = Vec::new();
     for corps in extraire_blocs(wikitext) {
@@ -284,9 +296,11 @@ pub fn parse_set_list(wikitext: &str) -> Vec<EntreeSetList> {
                     .collect(),
                 extended_art: note.to_lowercase().contains("extended art"),
                 note: note.to_owned(),
+                numero_deduit: false,
             });
         }
     }
+    structure::deduire_numeros(&mut cartes);
     cartes
 }
 

@@ -9,10 +9,10 @@
 //! connaît que le TCG : un set OCG sorti depuis n'avait aucune source qui le
 //! **propose**. Relevé du 2026-11-26 : douze sets dans ce cas en plus de
 //! `YAC1` — `WPP7`, `BETB`, `LPG2`, `26EP`, `UT01`, `26LP`, `DBGV`, `YAS1` à
-//! `YAS3`, `IMPH`, `VP26` —, que seule la recherche à la main faisait
-//! apparaître. Cette page les liste tous, OCG, TCG et Rush Duel, avec leur
-//! abréviation, leur nom, leur genre et leur date : une requête suffit pour
-//! les proposer d'office (`ygo_app::sets_yugipedia::actualiser`).
+//! `YAS3`, `IMPH`, `VP26`. Cette page les liste tous, OCG, TCG et Rush Duel,
+//! avec leur abréviation, leur nom, leur genre et leur date : une requête
+//! suffit pour les proposer, comme YGOPRODeck le fait pour le TCG
+//! (`ygo_app::sets_yugipedia::rafraichir`).
 //!
 //! Elle est gardée **une semaine** dans le cache HTTP
 //! ([`crate::cache::DUREE_CHRONOLOGIE`]), et non trente jours comme les
@@ -34,8 +34,8 @@
 //! ```
 //!
 //! Une ligne dont le nombre de cellules ne suit pas l'en-tête est laissée de
-//! côté, jamais devinée. Si la structure change, la lecture ne rend rien : la
-//! recherche à la main reste.
+//! côté, jamais devinée. Si la structure change, la lecture ne rend rien, et
+//! la liste des sets OCG hors base n'est pas réécrite : la précédente reste.
 
 use super::html;
 

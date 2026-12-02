@@ -44,6 +44,15 @@
 //! set OCG que ni la base ni YGOPRODeck ne connaissent
 //! (cf. [`crate::sets_yugipedia`]) : rééditions retrouvées dans la base,
 //! cartes nouvelles faites de leur fiche Yugipedia.
+//!
+//! # Les numéros déduits — 2026-11-27
+//!
+//! Un numéro que la Set list n'écrit pas mais que sa place donne
+//! (`YAC1-JP071`…`JP100`, les Manga-Style,
+//! [`ygo_sources::yugipedia::structure::deduire_numeros`]) entre au classeur
+//! comme les autres, **marqué** ([`crate::numeros_deduits`]). Avant de
+//! chercher les absents, chaque marque est confrontée à la Set list du jour :
+//! un numéro que Yugipedia a publié perd sa marque, ou change pour le vrai.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -52,7 +61,7 @@ use ygo_core::paths::Paths;
 use ygo_core::rarity::Priorites;
 use ygo_sources::yugipedia::{EntreeSetList, Fiche};
 
-use crate::creation::{cle_tri, LigneClasseur};
+use crate::creation::LigneClasseur;
 use crate::error::Result;
 
 /// Un numéro absent du classeur, tel que la Set list le décrit.
@@ -132,6 +141,15 @@ pub struct Bilan {
     /// artworks : lignes manquantes, ou illustrations non posées
     /// ([`crate::artworks::illustrations_a_reprendre`], 2026-10-16).
     pub illustrations_a_reprendre: usize,
+    /// Numéros ajoutés dont la Set list ne donne le numéro que par sa place
+    /// — marqués ([`crate::numeros_deduits`], 2026-11-27).
+    pub deduits: usize,
+    /// Numéros déduits que Yugipedia écrit désormais : la marque est levée.
+    pub confirmes: usize,
+    /// Numéros déduits qui ont changé pour celui que Yugipedia donne.
+    pub renumerotes: usize,
+    /// Marques reposées ou retirées sans changer de numéro.
+    pub marques: usize,
 }
 
 impl Bilan {
@@ -463,27 +481,12 @@ pub fn ecrire_lignes(conn: &mut Connection, lignes: &[LigneClasseur]) -> Result<
 /// ordre exact — ex æquo compris, que la passe artworks laisse derrière elle :
 /// renuméroter tout le classeur aurait déplacé des cartes sous les yeux de
 /// l'utilisateur. Sans numéro suivant, le rang est le dernier plus un.
+///
+/// La règle est écrite une fois, dans
+/// [`crate::numeros_deduits::faire_place_sauf`] : un numéro déduit qui change
+/// prend sa place exactement comme un numéro ajouté.
 fn faire_place(conn: &Connection, numero: &str) -> Result<i64> {
-    let lignes: Vec<(String, i64)> = conn
-        .prepare("SELECT COALESCE(set_code,''), COALESCE(sort_order,0) FROM cards")?
-        .query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let cle = cle_tri(numero);
-    let suivant = lignes
-        .iter()
-        .filter(|(code, _)| cle_tri(code) > cle)
-        .map(|(_, rang)| *rang)
-        .min();
-    match suivant {
-        Some(rang) => {
-            conn.execute(
-                "UPDATE cards SET sort_order = sort_order + 1 WHERE sort_order >= ?1",
-                [rang],
-            )?;
-            Ok(rang)
-        }
-        None => Ok(lignes.iter().map(|(_, r)| *r).max().map_or(0, |m| m + 1)),
-    }
+    crate::numeros_deduits::faire_place_sauf(conn, numero, &HashSet::new())
 }
 
 /// Les noms de la Set list que la base ne connaît pas tels quels — ceux qu'il
@@ -592,10 +595,15 @@ pub async fn completer(
     ecrire: bool,
 ) -> Result<Issue> {
     // Lecture du classeur, connexion refermée avant le réseau.
-    let (inventaire, set_name, presents) = {
+    let (inventaire, set_name, presents, marques) = {
         let conn = Connection::open(paths.classeur_db(code))?;
         let (inventaire, set_name) = crate::artworks::lire_inventaire(&conn)?;
-        (inventaire, set_name, numeros_presents(&conn)?)
+        (
+            inventaire,
+            set_name,
+            numeros_presents(&conn)?,
+            crate::numeros_deduits::lire(&conn)?,
+        )
     };
     let (Some(premiere), false) = (inventaire.first(), set_name.is_empty()) else {
         return Ok(Issue::ClasseurVide);
@@ -605,16 +613,12 @@ pub async fn completer(
         set_name: &set_name,
         code_reference: &premiere.set_code,
     };
-    completer_depuis(
-        paths,
-        client,
-        &cible,
-        &inventaire,
-        &presents,
-        raretes,
-        ecrire,
-    )
-    .await
+    let classeur = Classeur {
+        inventaire: &inventaire,
+        presents: &presents,
+        marques: &marques,
+    };
+    completer_depuis(paths, client, &cible, &classeur, raretes, ecrire).await
 }
 
 /// Remplit un classeur **vide** d'après la Set list de son set : chaque
@@ -640,7 +644,13 @@ pub async fn remplir(
         set_name,
         code_reference: code,
     };
-    completer_depuis(paths, client, &cible, &[], &HashSet::new(), raretes, true).await
+    let (presents, marques) = (HashSet::new(), BTreeMap::new());
+    let classeur = Classeur {
+        inventaire: &[],
+        presents: &presents,
+        marques: &marques,
+    };
+    completer_depuis(paths, client, &cible, &classeur, raretes, true).await
 }
 
 /// Le classeur que [`completer_depuis`] complète.
@@ -654,17 +664,27 @@ struct Cible<'a> {
     code_reference: &'a str,
 }
 
+/// Ce que le classeur contient au moment de la complétion.
+struct Classeur<'a> {
+    /// Ses lignes.
+    inventaire: &'a [crate::artworks::LigneInventaire],
+    /// Ses numéros, en majuscules.
+    presents: &'a HashSet<String>,
+    /// Ses numéros déduits ([`crate::numeros_deduits::lire`]).
+    marques: &'a BTreeMap<String, String>,
+}
+
 /// Le cœur de [`completer`] et de [`remplir`] : la Set list lue, les numéros
 /// absents décidés, écrits si `ecrire`, puis complétés et illustrés.
 async fn completer_depuis(
     paths: &Paths,
     client: &ygo_sources::ClientHttp,
     cible: &Cible<'_>,
-    inventaire: &[crate::artworks::LigneInventaire],
-    presents: &HashSet<String>,
+    classeur: &Classeur<'_>,
     raretes: &Priorites,
     ecrire: bool,
 ) -> Result<Issue> {
+    use crate::numeros_deduits;
     use ygo_sources::yugipedia::{self, artwork};
 
     let Cible {
@@ -677,22 +697,66 @@ async fn completer_depuis(
     let Some(entrees) = lire_set_list_du_set(client, set_name, &langue, code).await? else {
         return Ok(Issue::PageIntrouvable);
     };
+    let prefixe = prefixe_numero(code_reference);
+    let cardinfo = ygo_db::connexion::ouvrir_lecture_seule(paths.cardinfo_db())?;
 
-    let manquants = absents(&entrees, presents, &prefixe_numero(code_reference));
+    // Les numéros déduits d'abord (2026-11-27) : un numéro que Yugipedia a
+    // publié ou déplacé change avant qu'on cherche les absents — le vrai
+    // numéro n'est alors plus absent, et l'ancien est libre.
+    let plan = numeros_deduits::planifier(
+        classeur.marques,
+        &entrees,
+        &prefixe,
+        &numeros_deduits::numeros_du_classeur(classeur.inventaire, &cardinfo)?,
+    );
+    let correspondance = plan.correspondance();
+    let presents: HashSet<String> = classeur
+        .presents
+        .iter()
+        .map(|n| correspondance.get(n).unwrap_or(n).clone())
+        .collect();
+    let inventaire: Vec<crate::artworks::LigneInventaire> = classeur
+        .inventaire
+        .iter()
+        .map(|l| {
+            let mut l = l.clone();
+            if let Some(nouveau) = correspondance.get(&l.set_code) {
+                l.set_code.clone_from(nouveau);
+            }
+            l
+        })
+        .collect();
+    for r in &plan.renumerotes {
+        tracing::info!(classeur = %code, avant = %r.ancien, apres = %r.nouveau, carte = %r.nom,
+            deduit = r.deduit, "numéro déduit corrigé d'après la Set list");
+    }
+    for numero in &plan.confirmes {
+        tracing::info!(classeur = %code, numero = %numero, "numéro déduit confirmé par Yugipedia");
+    }
+    for (avant, apres) in &plan.refuses {
+        tracing::warn!(classeur = %code, avant = %avant, apres = %apres,
+            "numéro déduit non corrigé : le numéro visé est déjà au classeur");
+    }
+
+    let manquants = absents(&entrees, &presents, &prefixe);
     let mut bilan = Bilan {
         absents: manquants.len(),
         // Lu sur l'inventaire d'avant l'écriture : les numéros ajoutés ici
         // n'en font pas partie, la passe qui suit leur ajout s'en occupe.
         illustrations_a_reprendre: crate::artworks::illustrations_a_reprendre(
-            inventaire, &entrees, raretes,
+            &inventaire,
+            &entrees,
+            raretes,
         ),
+        confirmes: plan.confirmes.len(),
+        renumerotes: plan.renumerotes.len(),
+        marques: plan.remarques.len() + plan.orphelines.len(),
         ..Bilan::default()
     };
     if bilan.illustrations_a_reprendre > 0 {
         tracing::info!(classeur = %code, tirages = bilan.illustrations_a_reprendre,
             "illustrations multiples à reprendre : lignes manquantes ou non illustrées");
     }
-    let cardinfo = ygo_db::connexion::ouvrir_lecture_seule(paths.cardinfo_db())?;
 
     // Seuls les noms introuvables tels quels coûtent une requête.
     let a_resoudre = noms_a_resoudre(&cardinfo, &manquants)?;
@@ -713,13 +777,32 @@ async fn completer_depuis(
             "numéro absent : ni dans la base, ni décrit par une fiche Yugipedia — rien n'est créé");
     }
 
+    // Les numéros ajoutés que seule leur place donne : marqués.
+    let deduits = numeros_deduits::de_la_set_list(&entrees, &prefixe);
+    let a_marquer: BTreeMap<String, String> = bilan
+        .ajouts
+        .iter()
+        .filter_map(|a| {
+            deduits
+                .get(&a.numero)
+                .map(|nom| (a.numero.clone(), nom.clone()))
+        })
+        .collect();
+    bilan.deduits = a_marquer.len();
+
     if !ecrire {
         return Ok(Issue::Fait(bilan));
     }
     let conn = {
         let mut conn = Connection::open(paths.classeur_db(code))?;
+        numeros_deduits::appliquer(&mut conn, &plan)?;
         if !a_ecrire.is_empty() {
             ecrire_lignes(&mut conn, &a_ecrire)?;
+        }
+        numeros_deduits::marquer(&conn, &a_marquer)?;
+        if !a_marquer.is_empty() {
+            tracing::info!(classeur = %code, numeros = a_marquer.len(),
+                "numéros déduits de leur place dans la Set list — marqués « * »");
         }
         conn
     };
@@ -743,7 +826,11 @@ async fn completer_depuis(
     // ne connaît pas — ceux ajoutés maintenant, et ceux d'un passage
     // précédent. Yugipedia en a une, sous le nom de la fiche ; les tirages en
     // variante, eux, sont servis par la passe artworks qui suit.
-    let orphelines = lignes_orphelines(&conn, &cardinfo)?;
+    let orphelines = hors_deduits(
+        lignes_orphelines(&conn, &cardinfo)?,
+        &deduits,
+        &numeros_deduits::lire(&conn)?,
+    );
     if orphelines.is_empty() {
         return Ok(Issue::Fait(bilan));
     }
@@ -777,7 +864,7 @@ async fn completer_depuis(
 ///
 /// Si Yugipedia ne répond pas pour la page principale. Une page de paquet
 /// bonus en échec ne prive pas le classeur de la principale.
-async fn lire_set_list_du_set(
+pub(crate) async fn lire_set_list_du_set(
     client: &ygo_sources::ClientHttp,
     set_name: &str,
     langue: &str,
@@ -1138,6 +1225,30 @@ fn lignes_orphelines(
     Ok(orphelines)
 }
 
+/// Les tirages orphelins, sans ceux d'un numéro déduit — fonction **pure**.
+///
+/// # Pourquoi — 2026-11-27
+///
+/// Un numéro déduit (`YAC1-JP071`…, les Manga-Style) a **deux** images par
+/// rareté, Monochrome et Couleur, sans suffixe de variante. La liste des
+/// fichiers du set, faite par une recherche plein texte, n'en rendait parfois
+/// qu'une : [`images_normales`] la prenait pour « l'image du tirage » et
+/// [`poser_images`] la posait sous l'identité de la base — la ligne passait
+/// alors pour l'illustration d'origine, devant ses sœurs au tri (« l'ordre des
+/// raretés n'est pas respecté »). La galerie sert seule ces versions
+/// ([`crate::galerie`]) ; écartés ici, ils ne coûtent plus non plus la
+/// recherche des fichiers du set, que le cache ne garde pas.
+fn hors_deduits(
+    orphelines: Vec<(String, String)>,
+    deduits: &BTreeMap<String, String>,
+    marques: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    orphelines
+        .into_iter()
+        .filter(|(numero, _)| !deduits.contains_key(numero) && !marques.contains_key(numero))
+        .collect()
+}
+
 /// Écrit les images décidées par [`images_normales`], sur les seules lignes
 /// en cadre normal du numéro et de la rareté.
 fn poser_images(conn: &Connection, poses: &[(String, String, String)]) -> Result<usize> {
@@ -1190,6 +1301,13 @@ pub struct Partout {
     /// qu'elles doublaient leur jumelle régionale
     /// ([`crate::raretes::harmoniser_noms_regionaux`], 2026-10-26).
     pub noms_regionaux: usize,
+    /// Numéros ajoutés au numéro déduit de leur place dans la Set list,
+    /// comptés aussi dans `numeros` ([`crate::numeros_deduits`], 2026-11-27).
+    pub deduits: usize,
+    /// Numéros déduits que Yugipedia a confirmés.
+    pub confirmes: usize,
+    /// Numéros déduits corrigés d'après Yugipedia.
+    pub renumerotes: usize,
     /// Classeurs modifiés — leurs images sont à télécharger.
     pub touches: Vec<String>,
 }
@@ -1287,16 +1405,17 @@ pub async fn partout(
         }
         // La galerie après tout le reste : la passe et `images_tirage` ont
         // posé leurs images, elle en rend chaque scan à son numéro.
-        let realignes = match crate::galerie::realigner(paths, client, &code).await {
-            Ok(g) => g.posees,
+        let (realignes, versions) = match crate::galerie::realigner(paths, client, &code).await {
+            Ok(g) => (g.posees, g.creees),
             Err(e) => {
                 tracing::warn!(classeur = %code, erreur = %e, "galerie du set non lue");
-                0
+                (0, 0)
             }
         };
         bilan.galerie += realignes;
         bilan.illustrations += realignes;
-        if touche || realignes > 0 {
+        bilan.artworks += versions;
+        if touche || realignes > 0 || versions > 0 {
             bilan.touches.push(code);
         }
     }
@@ -1323,6 +1442,12 @@ async fn numeros_et_passe(
         }
     };
     bilan.introuvables += issue.introuvables.len();
+    bilan.deduits += issue.deduits;
+    bilan.confirmes += issue.confirmes;
+    bilan.renumerotes += issue.renumerotes;
+    // Un numéro déduit confirmé ou corrigé : le classeur a changé, sans
+    // demander de passe.
+    let deduits_touches = issue.confirmes + issue.renumerotes + issue.marques > 0;
     // Des images posées sans numéro ajouté : un numéro d'un passage
     // précédent, dont les tirages en variante attendent la passe. Des
     // Overframe sans image : une passe qui n'avait rien trouvé. Des
@@ -1334,7 +1459,7 @@ async fn numeros_et_passe(
         && variantes == 0
         && issue.illustrations_a_reprendre == 0
     {
-        return (false, false);
+        return (deduits_touches, false);
     }
     bilan.numeros += issue.ajouts.len();
     bilan.lignes += issue.lignes();
@@ -1373,7 +1498,8 @@ async fn numeros_et_passe(
             || issue.images > 0
             || illustrations > 0
             || artworks > 0
-            || retirees > 0,
+            || retirees > 0
+            || deduits_touches,
         passe,
     )
 }
@@ -1398,6 +1524,22 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn un_numero_deduit_n_attend_pas_l_image_du_tirage() {
+        let orphelines = vec![
+            ("YAC1-JP070".to_owned(), "Super Rare".to_owned()),
+            ("YAC1-JP071".to_owned(), "Ultra Rare".to_owned()),
+            ("YAC1-JP072".to_owned(), "Secret Rare".to_owned()),
+        ];
+        let deduits = BTreeMap::from([("YAC1-JP071".to_owned(), "Dark Magician".to_owned())]);
+        let marques =
+            BTreeMap::from([("YAC1-JP072".to_owned(), "Red-Eyes Black Dragon".to_owned())]);
+        assert_eq!(
+            hors_deduits(orphelines, &deduits, &marques),
+            vec![("YAC1-JP070".to_owned(), "Super Rare".to_owned())]
+        );
+    }
+
     fn entree(numero: &str, nom: &str, raretes: &[&str], ext: bool) -> EntreeSetList {
         EntreeSetList {
             numero: numero.to_owned(),
@@ -1405,6 +1547,7 @@ mod tests {
             raretes: raretes.iter().map(|r| (*r).to_owned()).collect(),
             extended_art: ext,
             note: String::new(),
+            numero_deduit: false,
         }
     }
 

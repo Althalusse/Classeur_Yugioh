@@ -42,6 +42,29 @@
 //!   fichier nu ;
 //! - les options (`description::(…)`) ne servent qu'à la lecture humaine.
 //!
+//! Un bloc peut aussi porter `alt=` : le suffixe de ses lignes qui n'en
+//! écrivent pas (`{{Set gallery|rarity=Ultra Rare|alt=EA|`, l'extended art
+//! de `YAC1`).
+//!
+//! # Les cartes sans numéro — 2026-11-27
+//!
+//! Un bloc `abbr=` montre des cartes que la Set list liste **sans numéro** :
+//! ses lignes ne portent que le nom, et le fichier est nommé d'après le set
+//! (`DarkMagician-YAC1-JP-UR-MangaStyle-Monochrome.png`).
+//!
+//! ```text
+//! == Monochrome Manga-Style Ultra Rares ==
+//! {{Set gallery|abbr=YAC1|rarity=Ultra Rare|alt=MangaStyle-Monochrome|
+//! Dark Magician
+//! Red-Eyes Black Dragon
+//! }}
+//! ```
+//!
+//! Ces lignes sont lues **sans numéro** ([`EntreeGalerie::sans_numero`]) ;
+//! [`Galerie::numeroter`] leur donne celui que la Set list donne au même nom
+//! — déduit ou non. Tant qu'elles n'en ont pas, aucune recherche par numéro
+//! ne les voit.
+//!
 //! L'**édition** est dans le titre de la page — `(TCG-EN-1E)` —, la région
 //! aussi. Une page par édition : la passe ne s'intéresse qu'aux suffixes, que
 //! les éditions partagent.
@@ -89,6 +112,9 @@ pub struct EntreeGalerie {
     pub suffixe: String,
     /// La description de la ligne (`(8th artwork)`), vide sinon.
     pub description: String,
+    /// La page ne donnait que le **nom** (bloc `abbr=`) : le numéro vient de
+    /// la Set list ([`Galerie::numeroter`]), vide tant qu'il n'est pas connu.
+    pub sans_numero: bool,
 }
 
 impl EntreeGalerie {
@@ -145,12 +171,25 @@ impl Galerie {
         self.entrees.is_empty()
     }
 
+    /// Les entrées de ce numéro dans cette rareté. Un numéro vide n'en a
+    /// aucune : une carte sans numéro n'est pas « le numéro vide ».
+    fn du_tirage<'a>(
+        &'a self,
+        numero: &'a str,
+        abbr: &'a str,
+    ) -> impl Iterator<Item = &'a EntreeGalerie> + 'a {
+        let numero = numero.trim();
+        self.entrees.iter().filter(move |e| {
+            !numero.is_empty()
+                && e.numero.eq_ignore_ascii_case(numero)
+                && e.abbr.eq_ignore_ascii_case(abbr)
+        })
+    }
+
     /// La galerie montre-t-elle ce numéro dans cette rareté ?
     #[must_use]
     pub fn decrit(&self, numero: &str, abbr: &str) -> bool {
-        self.entrees.iter().any(|e| {
-            e.numero.eq_ignore_ascii_case(numero.trim()) && e.abbr.eq_ignore_ascii_case(abbr)
-        })
+        self.du_tirage(numero, abbr).next().is_some()
     }
 
     /// Les suffixes de ce numéro dans cette rareté, dans l'ordre de la page —
@@ -158,13 +197,50 @@ impl Galerie {
     /// donne `AA`, `AA2`.
     #[must_use]
     pub fn suffixes(&self, numero: &str, abbr: &str) -> Vec<String> {
-        self.entrees
-            .iter()
-            .filter(|e| {
-                e.numero.eq_ignore_ascii_case(numero.trim()) && e.abbr.eq_ignore_ascii_case(abbr)
-            })
+        self.du_tirage(numero, abbr)
             .map(|e| e.suffixe.clone())
             .collect()
+    }
+
+    /// Ce numéro, dans cette rareté, vient-il d'un bloc **sans numéro**
+    /// (cf. [`EntreeGalerie::sans_numero`]) ? La galerie est alors seule à
+    /// dire combien de versions il a : `YAC1-JP071` en Ultra Rare, la
+    /// Monochrome et la Couleur.
+    #[must_use]
+    pub fn vient_d_un_bloc_sans_numero(&self, numero: &str, abbr: &str) -> bool {
+        self.du_tirage(numero, abbr).any(|e| e.sans_numero)
+    }
+
+    /// Donne leur numéro aux entrées lues sans : celui que `numeros` associe
+    /// à la clé de leur nom ([`cle_comparaison`]) — le nom que la Set list
+    /// écrit, sa précision finale ôtée au besoin. Rend le nombre d'entrées
+    /// numérotées ; les autres restent sans numéro, donc invisibles.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use ygo_sources::yugipedia::galerie::{parse_galerie, Galerie};
+    /// let mut g = Galerie {
+    ///     titres: Vec::new(),
+    ///     entrees: parse_galerie(
+    ///         "{{Set gallery|abbr=YAC1|rarity=Ultra Rare|alt=MangaStyle-Color|\nDark Magician\nZoa\n}}",
+    ///     ),
+    /// };
+    /// assert!(!g.decrit("YAC1-JP071", "UR"));
+    /// let numeros = HashMap::from([("darkmagician".to_owned(), "YAC1-JP071".to_owned())]);
+    /// assert_eq!(g.numeroter(&numeros), 1);
+    /// assert_eq!(g.suffixes("YAC1-JP071", "UR"), vec!["MANGASTYLE-COLOR".to_owned()]);
+    /// assert!(g.vient_d_un_bloc_sans_numero("YAC1-JP071", "UR"));
+    /// ```
+    pub fn numeroter(&mut self, numeros: &std::collections::HashMap<String, String>) -> usize {
+        let mut n = 0;
+        for e in self.entrees.iter_mut().filter(|e| e.sans_numero) {
+            let trouve = e.cles().iter().find_map(|c| numeros.get(c)).cloned();
+            if let Some(numero) = trouve {
+                e.numero = numero.trim().to_uppercase();
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Les numéros qui portent cette illustration d'une carte : ceux dont une
@@ -174,7 +250,8 @@ impl Galerie {
         self.entrees
             .iter()
             .filter(|e| {
-                e.abbr.eq_ignore_ascii_case(abbr)
+                !e.numero.is_empty()
+                    && e.abbr.eq_ignore_ascii_case(abbr)
                     && e.suffixe.eq_ignore_ascii_case(suffixe)
                     && e.cles().iter().any(|c| cles.contains(c))
             })
@@ -188,7 +265,7 @@ impl Galerie {
     pub fn par_numero(&self) -> BTreeMap<(String, String), Vec<String>> {
         let mut index: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         for e in &self.entrees {
-            if e.abbr.is_empty() {
+            if e.abbr.is_empty() || e.numero.is_empty() {
                 continue;
             }
             index
@@ -242,6 +319,16 @@ fn suffixe_de(champ: &str) -> String {
     }
 }
 
+/// Une ligne de carte réduite à son **nom**, telle qu'un bloc `abbr=` les
+/// écrit (`Winged Dragon, Guardian of the Fortress #1`) : ni paramètre, ni
+/// balise. Rend le nom et les options qui suivent `//`.
+fn ligne_de_nom(ligne: &str) -> Option<(&str, &str)> {
+    let (nom, options) = ligne.split_once("//").unwrap_or((ligne, ""));
+    let nom = nom.trim();
+    let balise = |c: char| matches!(c, '=' | '|' | '{' | '}' | '<' | '>');
+    (!nom.is_empty() && !nom.contains(balise)).then_some((nom, options))
+}
+
 /// Le contenu de `description::(…)` dans des options de ligne, parenthèses
 /// comprises.
 fn description(options: &str) -> String {
@@ -274,17 +361,39 @@ pub fn parse_galerie(wikitext: &str) -> Vec<EntreeGalerie> {
     let mut entrees = Vec::new();
     for corps in super::extraire_blocs_de(wikitext, BALISE) {
         let mut rarete_du_bloc = String::new();
+        // Le suffixe des lignes qui n'en écrivent pas (`alt=EA`), et le set
+        // des lignes sans numéro (`abbr=YAC1`) — 2026-11-27.
+        let mut alt_du_bloc = String::new();
+        let mut abbr_du_bloc = String::new();
         for ligne in corps.split('\n') {
             let ligne = ligne.trim();
             if ligne.is_empty() {
                 continue;
             }
             if !ligne.contains(';') {
+                if let Some((nom, options)) =
+                    ligne_de_nom(ligne).filter(|_| !abbr_du_bloc.is_empty())
+                {
+                    entrees.push(EntreeGalerie {
+                        numero: String::new(),
+                        nom: super::nettoyer(nom),
+                        rarete: rarete_du_bloc.clone(),
+                        abbr: abbr_de(&rarete_du_bloc),
+                        suffixe: suffixe_de(&alt_du_bloc),
+                        description: description(options),
+                        sans_numero: true,
+                    });
+                    continue;
+                }
                 for jeton in ligne.split('|') {
                     if let Some((cle, valeur)) = jeton.split_once('=') {
-                        if cle.trim().eq_ignore_ascii_case("rarity") {
-                            valeur.trim().clone_into(&mut rarete_du_bloc);
-                        }
+                        let cible = match cle.trim().to_ascii_lowercase().as_str() {
+                            "rarity" => &mut rarete_du_bloc,
+                            "alt" => &mut alt_du_bloc,
+                            "abbr" => &mut abbr_du_bloc,
+                            _ => continue,
+                        };
+                        valeur.trim().clone_into(cible);
                     }
                 }
                 continue;
@@ -311,8 +420,15 @@ pub fn parse_galerie(wikitext: &str) -> Vec<EntreeGalerie> {
                     .unwrap_or_default(),
                 abbr: abbr_de(&rarete),
                 rarete,
-                suffixe: champs.get(3).map_or_else(String::new, |s| suffixe_de(s)),
+                suffixe: suffixe_de(
+                    champs
+                        .get(3)
+                        .copied()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&alt_du_bloc),
+                ),
                 description: description(options),
+                sans_numero: false,
             });
         }
     }
@@ -611,6 +727,77 @@ mod tests {
         assert!(
             parse_galerie("{{Set gallery").is_empty(),
             "et pas de panique"
+        );
+    }
+
+    /// `Set Card Galleries:Original Artwork Collection (OCG-JP)`, recopiée
+    /// le 2026-11-27 : un bloc `alt=EA`, et quatre blocs `abbr=` de trente
+    /// cartes sans numéro — Monochrome et Couleur, Ultra et Secret Rare.
+    const YAC1: &str = include_str!("../../../../tests/fixtures/net/yugipedia/galerie_YAC1-JP.txt");
+
+    #[test]
+    fn le_suffixe_du_bloc_vaut_pour_ses_lignes() {
+        let g = galerie(YAC1);
+        assert_eq!(
+            suffixes(&g, "YAC1-JP001", "UR"),
+            ["", "EA"],
+            "le scan nu, puis l'extended art du bloc « alt=EA »"
+        );
+        assert_eq!(suffixes(&g, "YAC1-JP001", "SCR"), [""]);
+    }
+
+    #[test]
+    fn les_cartes_sans_numero_prennent_celui_de_la_set_list() {
+        let mut g = galerie(YAC1);
+        let sans: Vec<&EntreeGalerie> = g.entrees.iter().filter(|e| e.sans_numero).collect();
+        assert_eq!(sans.len(), 120, "trente cartes, quatre blocs");
+        assert!(sans.iter().all(|e| e.numero.is_empty()));
+        let dm: Vec<(&str, &str)> = sans
+            .iter()
+            .filter(|e| e.nom == "Dark Magician")
+            .map(|e| (e.abbr.as_str(), e.suffixe.as_str()))
+            .collect();
+        assert_eq!(
+            dm,
+            [
+                ("UR", "MANGASTYLE-MONOCHROME"),
+                ("UR", "MANGASTYLE-COLOR"),
+                ("SCR", "MANGASTYLE-MONOCHROME"),
+                ("SCR", "MANGASTYLE-COLOR"),
+            ]
+        );
+        assert!(sans
+            .iter()
+            .any(|e| e.nom == "Winged Dragon, Guardian of the Fortress #1"));
+        // Sans numéro, aucune recherche par numéro ne les voit.
+        assert!(!g.decrit("", "UR"));
+        assert!(g.suffixes("", "UR").is_empty());
+        assert!(g.par_numero().keys().all(|(n, _)| !n.is_empty()));
+        let cles = BTreeSet::from(["darkmagician".to_owned()]);
+        assert!(g.numeros(&cles, "UR", "MANGASTYLE-COLOR").is_empty());
+
+        // Numérotées d'après la Set list, numéros déduits compris.
+        let set_list = crate::yugipedia::parse_set_list(include_str!(
+            "../../../../tests/fixtures/net/yugipedia/setlist_YAC1-JP_rev6001245.txt"
+        ));
+        let numeros: std::collections::HashMap<String, String> = set_list
+            .iter()
+            .map(|e| (cle_comparaison(&e.nom), e.numero.clone()))
+            .collect();
+        assert_eq!(g.numeroter(&numeros), 120);
+        assert_eq!(
+            suffixes(&g, "YAC1-JP073", "UR"),
+            ["MANGASTYLE-MONOCHROME", "MANGASTYLE-COLOR"]
+        );
+        assert_eq!(
+            suffixes(&g, "YAC1-JP100", "SCR"),
+            ["MANGASTYLE-MONOCHROME", "MANGASTYLE-COLOR"]
+        );
+        assert!(g.vient_d_un_bloc_sans_numero("YAC1-JP073", "UR"));
+        assert!(!g.vient_d_un_bloc_sans_numero("YAC1-JP001", "UR"));
+        assert_eq!(
+            g.numeros(&cles, "UR", "MANGASTYLE-COLOR"),
+            BTreeSet::from(["YAC1-JP071".to_owned()])
         );
     }
 

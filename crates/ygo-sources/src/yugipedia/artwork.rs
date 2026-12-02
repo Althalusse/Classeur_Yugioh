@@ -1362,8 +1362,8 @@ pub async fn wikitext_page(
 }
 
 /// HTML rendu d'une page, redirections suivies : ce que le lecteur voit,
-/// tableaux générés compris — les tirages d'une carte, que le wikitext de sa
-/// fiche ne porte pas (2026-11-26, recherche d'un set par son code).
+/// tableaux générés compris — la page « Set chronology »
+/// (`super::chronologie`, 2026-11-26).
 pub async fn html_page(
     client: &crate::http::ClientHttp,
     titre: &str,

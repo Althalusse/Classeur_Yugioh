@@ -229,7 +229,7 @@ pub async fn complet(
     // l'étape 5 a déjà rendu est compté dans `illustrations`.
     for code in paths.classeurs_existants() {
         match crate::galerie::realigner(paths, client, &code).await {
-            Ok(g) if g.posees > 0 => {
+            Ok(g) if g.posees > 0 || g.creees > 0 => {
                 bilan.galerie += g.posees;
                 touches.insert(code);
             }

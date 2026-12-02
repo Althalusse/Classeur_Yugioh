@@ -725,8 +725,10 @@ mod tests {
         assert!(sets.iter().filter(|s| s.code != "MAMO").all(|s| !s.via_api));
     }
 
-    /// Un set OCG trouvé sur Yugipedia est proposé, marqué `via_yugipedia` ;
-    /// un code que la base porte (`LOCH-JP`) reste le sien — 2026-11-26.
+    /// Un set OCG retenu d'après Yugipedia est proposé, marqué
+    /// `via_yugipedia` ; un code que la base porte (`LOCH-JP`) reste le sien,
+    /// même dans un fichier calculé contre une base plus ancienne —
+    /// 2026-11-26.
     #[test]
     fn les_sets_trouves_sur_yugipedia_sont_proposes_sans_doubler_la_base() {
         let (_tmp, paths) = installation();
@@ -735,10 +737,16 @@ mod tests {
             nom: nom.to_owned(),
             page: format!("Set Card Lists:{nom} (OCG-JP)"),
             nb_cartes: 100,
+            sortie: "2026-09-26".to_owned(),
         };
-        crate::sets_yugipedia::retenir(&paths, &trouve("YAC1-JP", "Original Artwork Collection"))
-            .unwrap();
-        crate::sets_yugipedia::retenir(&paths, &trouve("LOCH-JP", "Faux")).unwrap();
+        crate::sets_yugipedia::ecrire(
+            &paths,
+            &[
+                trouve("YAC1-JP", "Original Artwork Collection"),
+                trouve("LOCH-JP", "Faux"),
+            ],
+        )
+        .unwrap();
 
         let sets = lister(&paths, true).unwrap();
         let yac1 = sets.iter().find(|s| s.code == "YAC1-JP").unwrap();

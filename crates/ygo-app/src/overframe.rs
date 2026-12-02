@@ -554,6 +554,7 @@ mod tests {
             raretes: raretes.iter().map(|r| (*r).to_owned()).collect(),
             extended_art: note.to_lowercase().contains("extended art"),
             note: note.to_owned(),
+            numero_deduit: false,
         }
     }
 

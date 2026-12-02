@@ -46,6 +46,35 @@
 //! Une ligne en trop — plus de lignes que d'illustrations — reste comme elle
 //! est. Une illustration en trop attend la ligne que la Set list fera créer.
 //!
+//! # Les cartes sans numéro — 2026-11-27
+//!
+//! Les trente Manga-Style de `YAC1` n'ont pas de numéro chez Yugipedia : leur
+//! galerie ne donne que leur nom, dans quatre blocs — Monochrome et Couleur,
+//! Ultra et Secret Rare. Chaque nom prend le numéro que la Set list lui
+//! donne, déduit ou non ([`numeros_par_nom`], lu seulement quand la galerie
+//! a de telles lignes).
+//!
+//! La Set list ne liste qu'**une** ligne par carte : rien ne lui fera créer
+//! la seconde version. Pour ces seuls tirages, la galerie crée donc les
+//! lignes qui manquent à ses versions ([`versions_manquantes`]) — copies de
+//! leur sœur, nées non possédées, comme celles de la passe artworks —, puis
+//! leur donne leur scan.
+//!
+//! **Leur ordre** (2026-11-27, « l'ordre des raretés n'est pas respecté ») :
+//! les versions suivent l'ordre de la galerie sur les lignes dans l'ordre de
+//! leur création — Monochrome sur la première, Couleur sur la seconde —, et
+//! chaque ligne porte l'**identité** de son scan (`yugipedia:…`, identifiant
+//! synthétique). Seuls le choix de l'utilisateur et une ligne possédée
+//! gardent leur image ; une ligne possédée qui la montre sous l'identité
+//! d'une autre image la reçoit à nouveau, sous la sienne. Sans cela, une
+//! ligne restée sous l'identité YGOPRODeck de la base passait pour
+//! l'illustration d'origine (`ygo_core::tri::rangs_artwork`) et devant ses
+//! sœurs, quelle que soit sa rareté : `YAC1-JP076` s'affichait Secret, Ultra,
+//! Ultra, Secret. Puis (2026-11-28, l'ordre « par version ») : chaque
+//! version est un artwork à part (`ygo_core::tri`, une carte qui n'existe
+//! qu'en versions) — Ultra Monochrome, Secret Monochrome, Ultra Couleur,
+//! Secret Couleur.
+//!
 //! # Le fichier — [`fichier_pour`]
 //!
 //! Parmi les scans connus de la carte, celui de la rareté et du suffixe, à
@@ -195,6 +224,9 @@ pub fn planifier(
 
     let mut reprises = Vec::new();
     for ((numero, abbr), mut du_tirage) in groupes {
+        // Les versions d'une carte sans numéro (2026-11-27) : ordre de la
+        // galerie, identité du scan — cf. l'en-tête du module.
+        let versions = galerie.vient_d_un_bloc_sans_numero(&numero, &abbr);
         let mut restants = galerie.suffixes(&numero, &abbr);
         let entrees: Vec<&EntreeGalerie> = galerie
             .entrees
@@ -239,8 +271,23 @@ pub fn planifier(
             }
         }
 
+        let reprise = |l: &Ligne, suffixe: String| Reprise {
+            rowid: l.rowid,
+            numero: numero.clone(),
+            abbr: abbr.clone(),
+            suffixe,
+            cles: cles.clone(),
+            segments: segments.clone(),
+            edition: l.edition.clone(),
+            avant: match etats.get(&l.rowid) {
+                Some(Montre::Scan(_) | Montre::Etranger) => scan_de(&l.url),
+                _ => None,
+            },
+        };
+
         // 1-2. Ce qui est juste reste : le choix de l'utilisateur, puis les
-        // lignes possédées, puis celles qu'une passe a servies.
+        // lignes possédées, puis celles qu'une passe a servies. Pour les
+        // versions d'une carte sans numéro, le choix et les possédées seuls.
         let mut faites: HashSet<i64> = HashSet::new();
         let mut par_priorite = du_tirage.clone();
         par_priorite.sort_by_key(|l| {
@@ -262,8 +309,15 @@ pub fn planifier(
                     retirer(&mut restants, s);
                 }
                 faites.insert(l.rowid);
-            } else if scan.is_some_and(|s| retirer(&mut restants, s)) {
+            } else if versions && l.quantite <= 0 {
+                // Rangée à l'étape 3, dans l'ordre de la galerie.
+            } else if let Some(s) = scan.filter(|s| retirer(&mut restants, s)) {
                 faites.insert(l.rowid);
+                // Une version possédée montrée sous l'identité d'une autre
+                // image : son scan lui est rendu sous la sienne.
+                if versions && !l.uuid.starts_with(PREFIXE_SCAN) {
+                    reprises.push(reprise(l, s.to_owned()));
+                }
             }
         }
 
@@ -286,19 +340,14 @@ pub fn planifier(
             if etat == Montre::Autre && suffixe.is_empty() {
                 continue;
             }
-            reprises.push(Reprise {
-                rowid: l.rowid,
-                numero: numero.clone(),
-                abbr: abbr.clone(),
-                suffixe,
-                cles: cles.clone(),
-                segments: segments.clone(),
-                edition: l.edition.clone(),
-                avant: match etat {
-                    Montre::Scan(_) | Montre::Etranger => scan_de(&l.url),
-                    Montre::Rien | Montre::Autre => None,
-                },
-            });
+            // Une version déjà à sa place, sous l'identité de son scan.
+            if versions
+                && l.uuid.starts_with(PREFIXE_SCAN)
+                && matches!(&etat, Montre::Scan(s) if s.eq_ignore_ascii_case(&suffixe))
+            {
+                continue;
+            }
+            reprises.push(reprise(l, suffixe));
         }
     }
     reprises
@@ -557,6 +606,11 @@ fn langue_majoritaire(lignes: &[Ligne]) -> String {
 pub struct Bilan {
     /// Les pages de galerie lues — vide : Yugipedia n'en a pas pour ce set.
     pub titres: Vec<String>,
+    /// Cartes sans numéro de la galerie numérotées d'après la Set list.
+    pub numerotees: usize,
+    /// Lignes créées pour les versions d'une carte sans numéro
+    /// ([`versions_manquantes`]).
+    pub creees: usize,
     /// Lignes que la galerie contredit.
     pub reprises: usize,
     /// Lignes qui ont reçu leur scan.
@@ -564,6 +618,94 @@ pub struct Bilan {
     /// Lignes dont le scan attendu n'a pas été trouvé — elles restent comme
     /// elles étaient.
     pub sans_fichier: usize,
+}
+
+/// Chaque nom de carte de la Set list → son numéro, sous `prefixe` —
+/// fonction **pure**. Un nom porté par plusieurs numéros n'y est pas : on ne
+/// choisit pas. La clé est celle des noms de galerie
+/// ([`artwork::cle_comparaison`]).
+#[must_use]
+pub fn numeros_par_nom(
+    entrees: &[ygo_sources::yugipedia::EntreeSetList],
+    prefixe: &str,
+) -> HashMap<String, String> {
+    let mut par_nom: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for e in entrees {
+        let numero = e.numero.trim().to_uppercase();
+        let cle = artwork::cle_comparaison(&e.nom);
+        if !numero.is_empty() && numero.starts_with(prefixe) && !cle.is_empty() {
+            par_nom.entry(cle).or_default().insert(numero);
+        }
+    }
+    par_nom
+        .into_iter()
+        .filter_map(|(cle, numeros)| {
+            let mut numeros = numeros.into_iter();
+            match (numeros.next(), numeros.next()) {
+                (Some(numero), None) => Some((cle, numero)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Les lignes à créer pour les versions d'une carte **sans numéro** dans la
+/// galerie — fonction **pure**. Rend `(numéro, rareté)`, une fois par ligne
+/// à créer, la rareté écrite comme dans le classeur.
+///
+/// Seuls comptent les tirages que la galerie tient d'un bloc sans numéro
+/// ([`Galerie::vient_d_un_bloc_sans_numero`]) : ailleurs, c'est la Set list
+/// qui dit combien de lignes il faut. Les Overframe ne sont pas comptées, ni
+/// les suffixes `EA` ; sans aucune ligne du tirage, rien ne naît — il n'y
+/// aurait rien d'où hériter.
+#[must_use]
+pub fn versions_manquantes(lignes: &[Ligne], galerie: &Galerie) -> Vec<(String, String)> {
+    let mut groupes: BTreeMap<(String, String), Vec<&Ligne>> = BTreeMap::new();
+    for l in lignes.iter().filter(|l| !l.overframe) {
+        let abbr = artwork::abbr_rarete(&l.rarity).to_ascii_uppercase();
+        if abbr.is_empty() || !galerie.vient_d_un_bloc_sans_numero(&l.set_code, &abbr) {
+            continue;
+        }
+        groupes
+            .entry((l.set_code.to_uppercase(), abbr))
+            .or_default()
+            .push(l);
+    }
+    let mut a_creer = Vec::new();
+    for ((numero, abbr), du_tirage) in groupes {
+        let attendues = galerie
+            .suffixes(&numero, &abbr)
+            .iter()
+            .filter(|s| !s.starts_with("EA"))
+            .count();
+        let Some(soeur) = du_tirage.first() else {
+            continue;
+        };
+        for _ in du_tirage.len()..attendues {
+            a_creer.push((numero.clone(), soeur.rarity.clone()));
+        }
+    }
+    a_creer
+}
+
+/// Crée les lignes décidées par [`versions_manquantes`], en une transaction,
+/// par la même copie que la passe artworks (`artworks::inserer_ligne`).
+/// Rend le nombre de lignes créées.
+///
+/// # Errors
+///
+/// Rend une erreur si l'écriture échoue — rien n'est alors écrit.
+pub fn creer_versions(conn: &mut Connection, a_creer: &[(String, String)]) -> Result<usize> {
+    let avec_ext = colonne_existe(conn, "extended_art")?;
+    let transaction = conn.transaction()?;
+    let mut n = 0;
+    for (numero, rarete) in a_creer {
+        if crate::artworks::inserer_ligne(&transaction, numero, rarete, 0, avec_ext)?.is_some() {
+            n += 1;
+        }
+    }
+    transaction.commit()?;
+    Ok(n)
 }
 
 /// Les scans à poser : ceux des reprises qu'on sait illustrer.
@@ -603,7 +745,7 @@ pub async fn realigner(
     if !chemin.is_file() {
         return Ok(Bilan::default());
     }
-    let (lignes, set_name, choix) = {
+    let (mut lignes, set_name, choix) = {
         let conn = ygo_db::connexion::ouvrir_lecture_seule(&chemin)?;
         lire(&conn)?
     };
@@ -614,8 +756,9 @@ pub async fn realigner(
         return Ok(Bilan::default());
     }
     let prefixe = artwork::prefixe_set(&premiere.set_code);
+    let prefixe_numero = crate::numeros_absents::prefixe_numero(&premiere.set_code);
     let langue = langue_majoritaire(&lignes);
-    let galerie = ygo_sources::yugipedia::galerie::lire(client, &set_name, &langue).await?;
+    let mut galerie = ygo_sources::yugipedia::galerie::lire(client, &set_name, &langue).await?;
     let mut bilan = Bilan {
         titres: galerie.titres.clone(),
         ..Bilan::default()
@@ -623,6 +766,34 @@ pub async fn realigner(
     if galerie.est_vide() {
         return Ok(bilan);
     }
+
+    // Les cartes que la galerie montre sans numéro prennent celui de la Set
+    // list — en cache, la complétion vient de la lire.
+    if galerie.entrees.iter().any(|e| e.sans_numero) {
+        match crate::numeros_absents::lire_set_list_du_set(client, &set_name, &langue, classeur)
+            .await
+        {
+            Ok(Some(entrees)) => {
+                bilan.numerotees = galerie.numeroter(&numeros_par_nom(&entrees, &prefixe_numero));
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(classeur, erreur = %e,
+                "Set list non lue : les cartes sans numéro de la galerie restent de côté"),
+        }
+    }
+    // Leurs versions, que nulle Set list n'annonce.
+    let a_creer = versions_manquantes(&lignes, &galerie);
+    if !a_creer.is_empty() {
+        let mut conn = ygo_db::connexion::ouvrir(&chemin)?;
+        bilan.creees = creer_versions(&mut conn, &a_creer)?;
+        lignes = lire(&conn)?.0;
+        tracing::info!(
+            classeur,
+            lignes = bilan.creees,
+            "versions d'une carte sans numéro créées d'après la galerie"
+        );
+    }
+
     let reprises = planifier(&lignes, &galerie, &prefixe, &choix);
     bilan.reprises = reprises.len();
     if reprises.is_empty() {
@@ -665,6 +836,8 @@ pub async fn realigner(
     tracing::info!(
         classeur,
         galerie = %bilan.titres.join(" + "),
+        numerotees = bilan.numerotees,
+        creees = bilan.creees,
         reprises = bilan.reprises,
         posees = bilan.posees,
         sans_fichier = bilan.sans_fichier,
@@ -1260,6 +1433,325 @@ mod tests {
         // Relu, le classeur ne contredit plus la galerie.
         let (lignes, _, choix) = lire(&conn).unwrap();
         assert!(planifier(&lignes, &galerie(), "RA04", &choix).is_empty());
+    }
+
+    /// `YAC1` (2026-11-27) : Dark Magician Manga-Style, numéro déduit 071.
+    /// La Set list lui donne une ligne par rareté ; la galerie, deux versions
+    /// — Monochrome et Couleur.
+    #[test]
+    fn les_versions_d_une_carte_sans_numero_naissent_puis_recoivent_leur_scan() {
+        let mut g = Galerie {
+            titres: vec!["Set Card Galleries:Original Artwork Collection (OCG-JP)".into()],
+            entrees: parse_galerie(include_str!(
+                "../../../tests/fixtures/net/yugipedia/galerie_YAC1-JP.txt"
+            )),
+        };
+        let entrees = ygo_sources::yugipedia::parse_set_list(include_str!(
+            "../../../tests/fixtures/net/yugipedia/setlist_YAC1-JP_rev6001245.txt"
+        ));
+        let numeros = numeros_par_nom(&entrees, "YAC1-JP");
+        assert_eq!(
+            numeros.get("darkmagician").map(String::as_str),
+            Some("YAC1-JP071")
+        );
+        assert_eq!(g.numeroter(&numeros), 120);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::depuis_racine(tmp.path());
+        std::fs::create_dir_all(paths.dossier_classeur("YAC1-JP")).unwrap();
+        let mut conn = rusqlite::Connection::open(paths.classeur_db("YAC1-JP")).unwrap();
+        conn.execute_batch(ygo_db::schema::DDL_CLASSEUR).unwrap();
+        conn.execute_batch(
+            "INSERT INTO cards (rowid, card_uuid, name, set_code, rarity, set_name, \
+                                card_image_url, card_image_uuid, card_image_id, sort_order, \
+                                possessed, quantite, extended_art) VALUES \
+             (1, 'u70', 'Max Metalmorph', 'YAC1-JP070', 'Super Rare', 'Original Artwork Collection', \
+              'https://images.ygoprodeck.com/images/cards/68540058.jpg', 'i70', 68540058, 69, 0, 0, 0), \
+             (2, 'u71', 'Dark Magician', 'YAC1-JP071', 'Ultra Rare', 'Original Artwork Collection', \
+              'https://images.ygoprodeck.com/images/cards/46986414.jpg', 'i71', 46986414, 70, 1, 1, 0), \
+             (3, 'u71', 'Dark Magician', 'YAC1-JP071', 'Secret Rare', 'Original Artwork Collection', \
+              'https://images.ygoprodeck.com/images/cards/46986414.jpg', 'i71', 46986414, 70, 0, 0, 0);",
+        )
+        .unwrap();
+        let (lignes, _, _) = lire(&conn).unwrap();
+        assert!(
+            versions_manquantes(&lignes[..1], &g).is_empty(),
+            "JP070 vient d'un bloc numéroté : la Set list décide"
+        );
+        let a_creer = versions_manquantes(&lignes, &g);
+        assert_eq!(
+            a_creer,
+            vec![
+                ("YAC1-JP071".to_owned(), "Secret Rare".to_owned()),
+                ("YAC1-JP071".to_owned(), "Ultra Rare".to_owned()),
+            ]
+        );
+        assert_eq!(creer_versions(&mut conn, &a_creer).unwrap(), 2);
+        let (lignes, _, choix) = lire(&conn).unwrap();
+        assert_eq!(lignes.len(), 5);
+        assert!(
+            versions_manquantes(&lignes, &g).is_empty(),
+            "rejouer ne crée rien"
+        );
+        let nee: (i64, i64, i64, String) = conn
+            .query_row(
+                "SELECT possessed, quantite, sort_order, card_uuid FROM cards WHERE rowid = 5",
+                [],
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            nee,
+            (0, 0, 70, "u71".to_owned()),
+            "née non possédée, au rang de sa sœur"
+        );
+
+        // Chacune son scan : Monochrome, puis Couleur.
+        let reprises = planifier(&lignes, &g, "YAC1", &choix);
+        let scans: Vec<(String, String)> = [
+            "DarkMagician-YAC1-JP-UR-MangaStyle-Monochrome.png",
+            "DarkMagician-YAC1-JP-UR-MangaStyle-Color.png",
+            "DarkMagician-YAC1-JP-ScR-MangaStyle-Monochrome.png",
+            "DarkMagician-YAC1-JP-ScR-MangaStyle-Color.png",
+        ]
+        .iter()
+        .map(|f| ((*f).to_owned(), url(f)))
+        .collect();
+        let (poses, sans) = a_poser(&reprises, &scans, "YAC1", "JP");
+        assert_eq!(sans, 0);
+        let lues: Vec<(i64, &str)> = poses.iter().map(|(r, f, _)| (*r, f.as_str())).collect();
+        assert_eq!(
+            lues,
+            vec![
+                (3, "DarkMagician-YAC1-JP-ScR-MangaStyle-Monochrome.png"),
+                (4, "DarkMagician-YAC1-JP-ScR-MangaStyle-Color.png"),
+                (2, "DarkMagician-YAC1-JP-UR-MangaStyle-Monochrome.png"),
+                (5, "DarkMagician-YAC1-JP-UR-MangaStyle-Color.png"),
+            ]
+        );
+        assert_eq!(ecrire(&mut conn, &poses).unwrap(), 4);
+        let (lignes, _, choix) = lire(&conn).unwrap();
+        assert!(
+            planifier(&lignes, &g, "YAC1", &choix).is_empty(),
+            "plus rien à reprendre"
+        );
+        let quantite: i64 = conn
+            .query_row("SELECT quantite FROM cards WHERE rowid = 2", [], |l| {
+                l.get(0)
+            })
+            .unwrap();
+        assert_eq!(quantite, 1, "l'exemplaire possédé ne bouge pas");
+    }
+
+    /// Le classeur `YAC1-JP` du poste au soir du 2026-11-27 (« l'ordre des
+    /// raretés n'est pas respecté ») : des versions posées sous l'identité
+    /// YGOPRODeck de la base, la Couleur sur la première ligne.
+    #[test]
+    fn les_versions_suivent_l_ordre_de_la_galerie_sous_l_identite_de_leur_scan() {
+        let mut g = Galerie {
+            titres: vec!["Set Card Galleries:Original Artwork Collection (OCG-JP)".into()],
+            entrees: parse_galerie(include_str!(
+                "../../../tests/fixtures/net/yugipedia/galerie_YAC1-JP.txt"
+            )),
+        };
+        let entrees = ygo_sources::yugipedia::parse_set_list(include_str!(
+            "../../../tests/fixtures/net/yugipedia/setlist_YAC1-JP_rev6001245.txt"
+        ));
+        g.numeroter(&numeros_par_nom(&entrees, "YAC1-JP"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::depuis_racine(tmp.path());
+        std::fs::create_dir_all(paths.dossier_classeur("YAC1-JP")).unwrap();
+        let mut conn = rusqlite::Connection::open(paths.classeur_db("YAC1-JP")).unwrap();
+        conn.execute_batch(ygo_db::schema::DDL_CLASSEUR).unwrap();
+        let ligne = |rowid: i64,
+                     nom: &str,
+                     numero: &str,
+                     rarete: &str,
+                     uuid: &str,
+                     id: i64,
+                     fichier: &str| {
+            conn.execute(
+                "INSERT INTO cards (rowid, name, set_code, rarity, set_name, card_image_uuid, \
+                                    card_image_id, card_image_url, sort_order, possessed, quantite, \
+                                    extended_art) \
+                 VALUES (?1, ?2, ?3, ?4, 'Original Artwork Collection', ?5, ?6, ?7, 74, 0, 0, 0)",
+                rusqlite::params![rowid, nom, numero, rarete, uuid, id, url(fichier)],
+            )
+            .unwrap();
+        };
+        let scan = |f: &str| format!("{PREFIXE_SCAN}{f}");
+        // JP075 : l'Ultra de la base montre la Monochrome sous l'identité YGOPRODeck.
+        ligne(
+            235,
+            "Baby Dragon",
+            "YAC1-JP075",
+            "Ultra Rare",
+            "87dc4058",
+            88_819_587,
+            "BabyDragon-YAC1-JP-UR-MangaStyle-Monochrome.png",
+        );
+        ligne(
+            296,
+            "Baby Dragon",
+            "YAC1-JP075",
+            "Ultra Rare",
+            &scan("BabyDragon-YAC1-JP-UR-MangaStyle-Color.png"),
+            -1_457_648_364,
+            "BabyDragon-YAC1-JP-UR-MangaStyle-Color.png",
+        );
+        // JP078 : la Secret de la base montre la Couleur, la ligne créée la Monochrome.
+        ligne(
+            241,
+            "Two-Headed King Rex",
+            "YAC1-JP078",
+            "Ultra Rare",
+            &scan("TwoHeadedKingRex-YAC1-JP-UR-MangaStyle-Monochrome.png"),
+            -71_876_738,
+            "TwoHeadedKingRex-YAC1-JP-UR-MangaStyle-Monochrome.png",
+        );
+        ligne(
+            242,
+            "Two-Headed King Rex",
+            "YAC1-JP078",
+            "Secret Rare",
+            "2b385e0a",
+            94_119_974,
+            "TwoHeadedKingRex-YAC1-JP-ScR-MangaStyle-Color.png",
+        );
+        ligne(
+            301,
+            "Two-Headed King Rex",
+            "YAC1-JP078",
+            "Secret Rare",
+            &scan("TwoHeadedKingRex-YAC1-JP-ScR-MangaStyle-Monochrome.png"),
+            -2_946_870,
+            "TwoHeadedKingRex-YAC1-JP-ScR-MangaStyle-Monochrome.png",
+        );
+        ligne(
+            302,
+            "Two-Headed King Rex",
+            "YAC1-JP078",
+            "Ultra Rare",
+            &scan("TwoHeadedKingRex-YAC1-JP-UR-MangaStyle-Color.png"),
+            -1_225_124_245,
+            "TwoHeadedKingRex-YAC1-JP-UR-MangaStyle-Color.png",
+        );
+
+        let priorites =
+            ygo_core::rarity::Priorites::depuis_paires([("Ultra Rare", 4), ("Secret Rare", 5)]);
+        let ordre = |conn: &rusqlite::Connection| -> Vec<(i64, String)> {
+            crate::classeur::charger(
+                conn,
+                false,
+                ygo_core::config::SourceImage::default(),
+                ygo_core::config::ORDRE_TRI_DEFAUT,
+                &priorites,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.rowid, c.fichier_image.unwrap_or_default()))
+            .collect()
+        };
+        let avant: Vec<i64> = ordre(&conn).into_iter().map(|(r, _)| r).collect();
+        assert_eq!(
+            avant,
+            vec![235, 296, 242, 241, 302, 301],
+            "le défaut relevé : la Secret de la base devant les Ultra"
+        );
+
+        let (lignes, _, choix) = lire(&conn).unwrap();
+        // Une ligne possédée garde sa version — reçue sous l'identité de son scan.
+        let mut possedee = lignes.clone();
+        for l in possedee.iter_mut().filter(|l| l.rowid == 242) {
+            l.quantite = 1;
+        }
+        let attendues: Vec<(i64, String)> = planifier(&possedee, &g, "YAC1", &choix)
+            .into_iter()
+            .map(|r| (r.rowid, r.suffixe))
+            .collect();
+        assert_eq!(
+            attendues,
+            vec![
+                (235, "MANGASTYLE-MONOCHROME".to_owned()),
+                (242, "MANGASTYLE-COLOR".to_owned()),
+            ]
+        );
+
+        // Sans exemplaire : l'ordre de la galerie, première ligne en Monochrome.
+        let reprises = planifier(&lignes, &g, "YAC1", &choix);
+        let attendues: Vec<(i64, &str)> = reprises
+            .iter()
+            .map(|r| (r.rowid, r.suffixe.as_str()))
+            .collect();
+        assert_eq!(
+            attendues,
+            vec![
+                (235, "MANGASTYLE-MONOCHROME"),
+                (242, "MANGASTYLE-MONOCHROME"),
+                (301, "MANGASTYLE-COLOR"),
+            ],
+            "les lignes déjà justes, sous leur identité, ne bougent pas"
+        );
+        let scans: Vec<(String, String)> = lignes
+            .iter()
+            .filter_map(|l| scan_de(&l.url).map(|f| (f, l.url.clone())))
+            .collect();
+        let (poses, sans) = a_poser(&reprises, &scans, "YAC1", "JP");
+        assert_eq!(sans, 0, "tout est déjà sur le poste : aucune requête");
+        assert_eq!(ecrire(&mut conn, &poses).unwrap(), 3);
+        let (lignes, _, choix) = lire(&conn).unwrap();
+        assert!(
+            planifier(&lignes, &g, "YAC1", &choix).is_empty(),
+            "rejouer ne change rien"
+        );
+
+        let apres: Vec<(i64, String)> = ordre(&conn);
+        let lu: Vec<(i64, &str)> = apres
+            .iter()
+            .map(|(r, f)| {
+                let version = if f.contains("Monochrome") {
+                    "Monochrome"
+                } else {
+                    "Couleur"
+                };
+                (*r, version)
+            })
+            .collect();
+        assert_eq!(
+            lu,
+            vec![
+                (235, "Monochrome"),
+                (296, "Couleur"),
+                (241, "Monochrome"),
+                (242, "Monochrome"),
+                (302, "Couleur"),
+                (301, "Couleur"),
+            ],
+            "par version : Ultra Monochrome, Secret Monochrome, Ultra Couleur, Secret Couleur"
+        );
+    }
+
+    /// Un nom que portent deux numéros n'en reçoit aucun.
+    #[test]
+    fn un_nom_a_deux_numeros_n_en_donne_aucun() {
+        let entree = |numero: &str, nom: &str| ygo_sources::yugipedia::EntreeSetList {
+            numero: numero.into(),
+            nom: nom.into(),
+            ..Default::default()
+        };
+        let numeros = numeros_par_nom(
+            &[
+                entree("RA04-EN002", "Blue-Eyes White Dragon"),
+                entree("RA04-EN108", "Blue-Eyes White Dragon"),
+                entree("RA04-EN001", "Dark Magician"),
+                entree("RA04-EN001", "Dark Magician"),
+                entree("RA04-FR003", "Zoa"),
+            ],
+            "RA04-EN",
+        );
+        assert_eq!(numeros.len(), 1);
+        assert_eq!(numeros["darkmagician"], "RA04-EN001");
     }
 
     /// Un choix noté se relit, et s'oublie.

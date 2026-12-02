@@ -471,7 +471,7 @@ impl EcranClasseur {
                     .iter()
                     .find(|c| c.rowid == rowid)
                     .map_or_else(String::new, |c| {
-                        format!("{} — {} — {}", c.nom, c.set_code, c.rarete)
+                        format!("{} — {} — {}", c.nom, c.numero_affiche(), c.rarete)
                     });
                 self.qualite = Some(crate::exemplaires::Fenetre {
                     rowid,
@@ -1674,7 +1674,7 @@ impl EcranClasseur {
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    &carte.set_code,
+                    carte.numero_affiche(),
                     egui::FontId::proportional(11.0),
                     ui.visuals().weak_text_color(),
                 );
@@ -1799,9 +1799,11 @@ impl EcranClasseur {
         let prix = self
             .prix_de(carte.rowid)
             .map(crate::valeur::prix_sur_la_carte);
+        // `YAC1-JP071*` : un numéro déduit se lit comme tel (2026-11-27).
+        let numero = carte.numero_affiche();
         let contenu = bandeau::Contenu {
             nom: &carte.nom,
-            set_code: &carte.set_code,
+            set_code: &numero,
             rarete: &carte.rarete,
             playset: carte.quantite >= ygo_app::possession::SEUIL_PLAYSET,
             overframe: carte.extended_art,
@@ -1904,10 +1906,15 @@ impl EcranClasseur {
         let rowid = carte.rowid;
         let nom = carte.nom.clone();
         let code = carte.set_code.clone();
+        let numero = carte.numero_affiche();
+        let deduit = carte.numero_deduit;
         let quantite = carte.quantite;
         reponse.context_menu(|ui| {
             ui.label(egui::RichText::new(&nom).strong());
-            ui.label(egui::RichText::new(&code).small().weak());
+            let etiquette = ui.label(egui::RichText::new(&numero).small().weak());
+            if deduit {
+                etiquette.on_hover_text(crate::fiche::NUMERO_DEDUIT);
+            }
             ui.separator();
 
             if ui

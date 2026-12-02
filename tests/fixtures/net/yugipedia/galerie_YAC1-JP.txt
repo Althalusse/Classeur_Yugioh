@@ -1,0 +1,391 @@
+{{Set page header}}
+
+== Base set ==
+{{Set gallery|rarity=Super Rare|
+YAC1-JP001; Exodia the Obliterator; Ultra Rare
+YAC1-JP002; Perfect Eclosion - Perfectly Ultimate Great Moth; Ultra Rare
+YAC1-JP003; Harpie Lady - Elegant Egotist; Ultra Rare
+YAC1-JP004; Blue-Eyes Ultimate Dragon, the God-Surpassing Servant; Ultra Rare
+YAC1-JP005; Barrel Dragon the Machine Dragon; Ultra Rare
+YAC1-JP006; Relinquished the Wicked Eye of Illusion; Ultra Rare
+YAC1-JP007; Dark Necrofear, the Ruler of Demise; Ultra Rare
+YAC1-JP008; Gilford the Lightning, the Warrior of Thunderbolts; Ultra Rare
+YAC1-JP009; Dark Paladin - Wave-Motion; Ultra Rare
+YAC1-JP010; Silent Magician, the Silent Fighter; Ultra Rare
+YAC1-JP011; Penalty Game "GREED, the Illusion of Avarice"; Ultra Rare
+YAC1-JP012; Zombyra; Ultra Rare
+YAC1-JP013; Evil Dragon Cards - Earth Dragon; Ultra Rare
+YAC1-JP014; Evil Dragon Cards - Metal Dragon; Ultra Rare
+YAC1-JP015; Super Critical; Ultra Rare
+YAC1-JP016; Field Power Bonus (card); Ultra Rare
+YAC1-JP017; Aroma Strategy; Ultra Rare
+YAC1-JP018; King of Yamimado; Ultra Rare
+YAC1-JP019; Attribute Rejection; Ultra Rare
+YAC1-JP020; Knight of Twin Swords; Ultra Rare
+YAC1-JP021; Flashforce Sword; Ultra Rare
+YAC1-JP022; Archfiend of Gilfer - Flame Attack; Ultra Rare
+YAC1-JP023; Gearfried the Steel Knight; Ultra Rare
+YAC1-JP024; Spell Card "Enemy Controller"; Ultra Rare
+YAC1-JP025; Final Journey of the Soul; Ultra Rare
+YAC1-JP026; Black Luster Soldier (Normal)
+YAC1-JP027; Red-Eyes Black Fullmetal Dragon
+YAC1-JP028; Heart of the Blue-Eyes
+YAC1-JP029; Sengenjin Wakes from a Millennium
+YAC1-JP030; Gandora-G the Dragon of Destruction
+YAC1-JP031; Dark Magician the Magician of Black Magic
+YAC1-JP032; Red-Eyes Metal Claws Dragon
+YAC1-JP033; Metalflame Swordsman
+YAC1-JP034; Golem that Guards the Millennium Treasures
+YAC1-JP035; Dark Magician Girl the Magician's Apprentice
+YAC1-JP036; Big-Winged Berfomet
+YAC1-JP037; Shield of the Millennium Dynasty
+YAC1-JP038; Gazelle the King of Mythical Claws
+YAC1-JP039; Epsilon The Magnet Warrior
+YAC1-JP040; Gadget Trio
+YAC1-JP041; Silent Magician Zero
+YAC1-JP042; Magician's Rod
+YAC1-JP043; Beta The Electromagnet Warrior
+YAC1-JP044; Metal Illusionist
+YAC1-JP045; Illusion of Chaos
+YAC1-JP046; The Unstoppable Exodia Incarnate
+YAC1-JP047; Chimera the Illusion Beast
+YAC1-JP048; Dark Magician of Destruction
+YAC1-JP049; Cyber Slash Harpie Lady
+YAC1-JP050; Spirit with Eyes of Blue
+YAC1-JP051; Burst Stream of Destruction
+YAC1-JP052; Bond Between Teacher and Student
+YAC1-JP053; Dark Burning Attack
+YAC1-JP054; Ties That Bind
+YAC1-JP055; Millennium Ankh
+YAC1-JP056; Roar of the Blue-Eyed Dragons
+YAC1-JP057; Dark Burning Magic
+YAC1-JP058; Soul Servant
+YAC1-JP059; Secrets of Dark Magic
+YAC1-JP060; Chimera Fusion
+YAC1-JP061; Turn Silence
+YAC1-JP062; Future Silence
+YAC1-JP063; Spell Card "Monster Reborn"
+YAC1-JP064; The Gaze of Timaeus
+YAC1-JP065; Mausoleum of White
+YAC1-JP066; Wedju Temple
+YAC1-JP067; Dark Magical Circle
+YAC1-JP068; Shining Sarcophagus
+YAC1-JP069; Exxod Fires of Rage
+YAC1-JP070; Max Metalmorph
+}}
+
+== Extended art Ultra Rares ==
+{{Set gallery|rarity=Ultra Rare|alt=EA|
+YAC1-JP001; Exodia the Obliterator
+YAC1-JP002; Perfect Eclosion - Perfectly Ultimate Great Moth
+YAC1-JP003; Harpie Lady - Elegant Egotist
+YAC1-JP004; Blue-Eyes Ultimate Dragon, the God-Surpassing Servant
+YAC1-JP005; Barrel Dragon the Machine Dragon
+YAC1-JP006; Relinquished the Wicked Eye of Illusion
+YAC1-JP007; Dark Necrofear, the Ruler of Demise
+YAC1-JP008; Gilford the Lightning, the Warrior of Thunderbolts
+YAC1-JP009; Dark Paladin - Wave-Motion
+YAC1-JP010; Silent Magician, the Silent Fighter
+}}
+
+== Monochrome Manga-Style Ultra Rares ==
+{{Set gallery|abbr=YAC1|rarity=Ultra Rare|alt=MangaStyle-Monochrome|
+Dark Magician
+Red-Eyes Black Dragon
+Blue-Eyes White Dragon
+Mystical Elf
+Baby Dragon
+Winged Dragon, Guardian of the Fortress #1
+Skull Servant
+Two-Headed King Rex
+Saggi the Dark Clown
+Gaia The Fierce Knight
+Illusionist Faceless Mage
+Harpie Lady
+Gyakutenno Megami
+Zoa
+Jinzo
+Insect Queen
+Buster Blader
+Revival Jam
+The Legendary Fisherman
+Blade Knight
+Lava Golem
+Marshmallon
+Swords of Revealing Light
+Harpie's Feather Duster
+Scapegoat
+Polymerization
+Fiend's Sanctuary
+Mirror Force
+Magic Cylinder
+Exchange of the Spirit
+}}
+
+== Color Manga-Style Ultra Rares ==
+{{Set gallery|abbr=YAC1|rarity=Ultra Rare|alt=MangaStyle-Color|
+Dark Magician
+Red-Eyes Black Dragon
+Blue-Eyes White Dragon
+Mystical Elf
+Baby Dragon
+Winged Dragon, Guardian of the Fortress #1
+Skull Servant
+Two-Headed King Rex
+Saggi the Dark Clown
+Gaia The Fierce Knight
+Illusionist Faceless Mage
+Harpie Lady
+Gyakutenno Megami
+Zoa
+Jinzo
+Insect Queen
+Buster Blader
+Revival Jam
+The Legendary Fisherman
+Blade Knight
+Lava Golem
+Marshmallon
+Swords of Revealing Light
+Harpie's Feather Duster
+Scapegoat
+Polymerization
+Fiend's Sanctuary
+Mirror Force
+Magic Cylinder
+Exchange of the Spirit
+}}
+
+== Secret Rares ==
+{{Set gallery|rarity=Secret Rare|
+YAC1-JP001; Exodia the Obliterator
+YAC1-JP002; Perfect Eclosion - Perfectly Ultimate Great Moth
+YAC1-JP003; Harpie Lady - Elegant Egotist
+YAC1-JP004; Blue-Eyes Ultimate Dragon, the God-Surpassing Servant
+YAC1-JP005; Barrel Dragon the Machine Dragon 
+YAC1-JP006; Relinquished the Wicked Eye of Illusion
+YAC1-JP007; Dark Necrofear, the Ruler of Demise
+YAC1-JP008; Gilford the Lightning, the Warrior of Thunderbolts
+YAC1-JP009; Dark Paladin - Wave-Motion
+YAC1-JP010; Silent Magician, the Silent Fighter
+YAC1-JP011; Penalty Game "GREED, the Illusion of Avarice"
+YAC1-JP012; Zombyra
+YAC1-JP013; Evil Dragon Cards - Earth Dragon
+YAC1-JP014; Evil Dragon Cards - Metal Dragon
+YAC1-JP015; Super Critical
+YAC1-JP016; Field Power Bonus (card)
+YAC1-JP017; Aroma Strategy
+YAC1-JP018; King of Yamimado
+YAC1-JP019; Attribute Rejection
+YAC1-JP020; Knight of Twin Swords
+YAC1-JP021; Flashforce Sword
+YAC1-JP022; Archfiend of Gilfer - Flame Attack
+YAC1-JP023; Gearfried the Steel Knight
+YAC1-JP024; Spell Card "Enemy Controller"
+YAC1-JP025; Final Journey of the Soul
+YAC1-JP026; Black Luster Soldier (Normal)
+YAC1-JP027; Red-Eyes Black Fullmetal Dragon
+YAC1-JP028; Heart of the Blue-Eyes
+YAC1-JP029; Sengenjin Wakes from a Millennium
+YAC1-JP030; Gandora-G the Dragon of Destruction
+YAC1-JP031; Dark Magician the Magician of Black Magic
+YAC1-JP032; Red-Eyes Metal Claws Dragon
+YAC1-JP033; Metalflame Swordsman
+YAC1-JP034; Golem that Guards the Millennium Treasures
+YAC1-JP035; Dark Magician Girl the Magician's Apprentice
+YAC1-JP036; Big-Winged Berfomet
+YAC1-JP037; Shield of the Millennium Dynasty
+YAC1-JP038; Gazelle the King of Mythical Claws
+YAC1-JP039; Epsilon The Magnet Warrior
+YAC1-JP040; Gadget Trio
+YAC1-JP041; Silent Magician Zero
+YAC1-JP042; Magician's Rod
+YAC1-JP043; Beta The Electromagnet Warrior
+YAC1-JP044; Metal Illusionist
+YAC1-JP045; Illusion of Chaos
+YAC1-JP046; The Unstoppable Exodia Incarnate
+YAC1-JP047; Chimera the Illusion Beast
+YAC1-JP048; Dark Magician of Destruction
+YAC1-JP049; Cyber Slash Harpie Lady
+YAC1-JP050; Spirit with Eyes of Blue
+YAC1-JP051; Burst Stream of Destruction
+YAC1-JP052; Bond Between Teacher and Student
+YAC1-JP053; Dark Burning Attack
+YAC1-JP054; Ties That Bind
+YAC1-JP055; Millennium Ankh
+YAC1-JP056; Roar of the Blue-Eyed Dragons
+YAC1-JP057; Dark Burning Magic
+YAC1-JP058; Soul Servant
+YAC1-JP059; Secrets of Dark Magic
+YAC1-JP060; Chimera Fusion
+YAC1-JP061; Turn Silence
+YAC1-JP062; Future Silence
+YAC1-JP063; Spell Card "Monster Reborn"
+YAC1-JP064; The Gaze of Timaeus
+YAC1-JP065; Mausoleum of White
+YAC1-JP066; Wedju Temple
+YAC1-JP067; Dark Magical Circle
+YAC1-JP068; Shining Sarcophagus
+YAC1-JP069; Exxod Fires of Rage
+YAC1-JP070; Max Metalmorph
+}}
+
+== Monochrome Manga-Style Secret Rares ==
+{{Set gallery|abbr=YAC1|rarity=Secret Rare|alt=MangaStyle-Monochrome|
+Dark Magician
+Red-Eyes Black Dragon
+Blue-Eyes White Dragon
+Mystical Elf
+Baby Dragon
+Winged Dragon, Guardian of the Fortress #1
+Skull Servant
+Two-Headed King Rex
+Saggi the Dark Clown
+Gaia The Fierce Knight
+Illusionist Faceless Mage
+Harpie Lady
+Gyakutenno Megami
+Zoa
+Jinzo
+Insect Queen
+Buster Blader
+Revival Jam
+The Legendary Fisherman
+Blade Knight
+Lava Golem
+Marshmallon
+Swords of Revealing Light
+Harpie's Feather Duster
+Scapegoat
+Polymerization
+Fiend's Sanctuary
+Mirror Force
+Magic Cylinder
+Exchange of the Spirit
+}}
+
+== Color Manga-Style Secret Rares ==
+{{Set gallery|abbr=YAC1|rarity=Secret Rare|alt=MangaStyle-Color|
+Dark Magician
+Red-Eyes Black Dragon
+Blue-Eyes White Dragon
+Mystical Elf
+Baby Dragon
+Winged Dragon, Guardian of the Fortress #1
+Skull Servant
+Two-Headed King Rex
+Saggi the Dark Clown
+Gaia The Fierce Knight
+Illusionist Faceless Mage
+Harpie Lady
+Gyakutenno Megami
+Zoa
+Jinzo
+Insect Queen
+Buster Blader
+Revival Jam
+The Legendary Fisherman
+Blade Knight
+Lava Golem
+Marshmallon
+Swords of Revealing Light
+Harpie's Feather Duster
+Scapegoat
+Polymerization
+Fiend's Sanctuary
+Mirror Force
+Magic Cylinder
+Exchange of the Spirit
+}}
+
+== Prismatic Secret Rares ==
+{{Set gallery|rarity=Prismatic Secret Rare|
+YAC1-JP001; Exodia the Obliterator
+YAC1-JP002; Perfect Eclosion - Perfectly Ultimate Great Moth
+YAC1-JP003; Harpie Lady - Elegant Egotist
+YAC1-JP004; Blue-Eyes Ultimate Dragon, the God-Surpassing Servant
+YAC1-JP005; Barrel Dragon the Machine Dragon
+YAC1-JP006; Relinquished the Wicked Eye of Illusion
+YAC1-JP007; Dark Necrofear, the Ruler of Demise
+YAC1-JP008; Gilford the Lightning, the Warrior of Thunderbolts
+YAC1-JP009; Dark Paladin - Wave-Motion
+YAC1-JP010; Silent Magician, the Silent Fighter
+YAC1-JP011; Penalty Game "GREED, the Illusion of Avarice"
+YAC1-JP012; Zombyra
+YAC1-JP013; Evil Dragon Cards - Earth Dragon
+YAC1-JP014; Evil Dragon Cards - Metal Dragon
+YAC1-JP015; Super Critical
+YAC1-JP016; Field Power Bonus (card)
+YAC1-JP017; Aroma Strategy
+YAC1-JP018; King of Yamimado
+YAC1-JP019; Attribute Rejection
+YAC1-JP020; Knight of Twin Swords
+YAC1-JP021; Flashforce Sword
+YAC1-JP022; Archfiend of Gilfer - Flame Attack
+YAC1-JP023; Gearfried the Steel Knight
+YAC1-JP024; Spell Card "Enemy Controller"
+YAC1-JP025; Final Journey of the Soul
+YAC1-JP032; Red-Eyes Metal Claws Dragon
+YAC1-JP038; Gazelle the King of Mythical Claws
+YAC1-JP040; Gadget Trio
+YAC1-JP047; Chimera the Illusion Beast
+YAC1-JP049; Cyber Slash Harpie Lady
+YAC1-JP050; Spirit with Eyes of Blue
+YAC1-JP056; Roar of the Blue-Eyed Dragons
+YAC1-JP057; Dark Burning Magic
+YAC1-JP060; Chimera Fusion
+YAC1-JP062; Future Silence
+YAC1-JP063; Spell Card "Monster Reborn"
+YAC1-JP065; Mausoleum of White
+YAC1-JP070; Max Metalmorph
+}}
+
+== Ultimate Rares ==
+{{Set gallery|rarity=Ultimate Rare|
+YAC1-JP026; Black Luster Soldier (Normal)
+YAC1-JP033; Metalflame Swordsman
+YAC1-JP036; Big-Winged Berfomet
+YAC1-JP039; Epsilon The Magnet Warrior
+YAC1-JP042; Magician's Rod
+YAC1-JP045; Illusion of Chaos
+YAC1-JP048; Dark Magician of Destruction
+YAC1-JP049; Cyber Slash Harpie Lady
+YAC1-JP051; Burst Stream of Destruction
+YAC1-JP053; Dark Burning Attack
+YAC1-JP056; Roar of the Blue-Eyed Dragons
+YAC1-JP057; Dark Burning Magic
+YAC1-JP063; Spell Card "Monster Reborn"
+YAC1-JP064; The Gaze of Timaeus
+}}
+
+== Collector's Rares ==
+{{Set gallery|rarity=Collector's Rare|
+YAC1-JP027; Red-Eyes Black Fullmetal Dragon
+YAC1-JP028; Heart of the Blue-Eyes
+YAC1-JP029; Sengenjin Wakes from a Millennium
+YAC1-JP030; Gandora-G the Dragon of Destruction
+YAC1-JP031; Dark Magician the Magician of Black Magic
+YAC1-JP034; Golem that Guards the Millennium Treasures
+YAC1-JP035; Dark Magician Girl the Magician's Apprentice
+YAC1-JP037; Shield of the Millennium Dynasty
+YAC1-JP041; Silent Magician Zero
+YAC1-JP046; The Unstoppable Exodia Incarnate
+YAC1-JP054; Ties That Bind
+YAC1-JP061; Turn Silence
+YAC1-JP062; Future Silence
+YAC1-JP068; Shining Sarcophagus
+}}
+
+== Grand Master Rares ==
+{{Set gallery|rarity=Grand Master Rare|
+YAC1-JP001; Exodia the Obliterator
+YAC1-JP002; Perfect Eclosion - Perfectly Ultimate Great Moth
+YAC1-JP003; Harpie Lady - Elegant Egotist
+YAC1-JP004; Blue-Eyes Ultimate Dragon, the God-Surpassing Servant
+YAC1-JP005; Barrel Dragon the Machine Dragon
+YAC1-JP006; Relinquished the Wicked Eye of Illusion
+YAC1-JP007; Dark Necrofear, the Ruler of Demise
+YAC1-JP008; Gilford the Lightning, the Warrior of Thunderbolts
+YAC1-JP009; Dark Paladin - Wave-Motion
+YAC1-JP010; Silent Magician, the Silent Fighter
+}}

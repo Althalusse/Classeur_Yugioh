@@ -49,6 +49,10 @@ pub struct Carte {
     pub set_nom: String,
     /// Code du tirage.
     pub set_code: String,
+    /// Numéro déduit de sa place dans la Set list, que Yugipedia ne donne
+    /// pas encore ([`crate::numeros_deduits`], 2026-11-27) : montré suivi
+    /// d'un `*`.
+    pub numero_deduit: bool,
     /// Libellé de rareté.
     pub rarete: String,
     /// Nombre d'exemplaires — au moins 1, une carte possédée l'étant.
@@ -77,6 +81,12 @@ pub struct Carte {
 }
 
 impl Carte {
+    /// Le numéro tel que l'écran le montre : `YAC1-JP071*` s'il est déduit.
+    #[must_use]
+    pub fn numero_affiche(&self) -> String {
+        crate::numeros_deduits::affiche(&self.set_code, self.numero_deduit)
+    }
+
     /// Le nom à montrer.
     #[must_use]
     pub fn nom_affiche(&self, francais: bool) -> &str {
@@ -618,17 +628,20 @@ pub fn lire_classeur(paths: &Paths, classeur: &str) -> Result<Vec<Carte>> {
         )
         .map_err(|e| AppError::Creation(format!("{classeur} : {e}")))?;
     let mut a_part = exemplaires::a_part_du_classeur(&conn)?;
+    let deduits = crate::numeros_deduits::marques(&conn);
     let cartes = requete
         .query_map([], |l| {
             let quantite: Option<i64> = l.get(6)?;
             let rowid: i64 = l.get(0)?;
+            let set_code = l.get::<_, Option<String>>(4)?.unwrap_or_default();
             Ok(Carte {
                 classeur: classeur.to_owned(),
                 rowid,
                 nom: l.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 nom_fr: l.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 set_nom: l.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                set_code: l.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                numero_deduit: deduits.contains(&set_code.trim().to_uppercase()),
+                set_code,
                 rarete: l.get::<_, Option<String>>(5)?.unwrap_or_default(),
                 // Une carte possédée compte pour au moins un exemplaire :
                 // c'est ce que « possédée » veut dire.
@@ -670,6 +683,7 @@ mod tests {
             nom_fr: format!("Carte {rowid}"),
             set_nom: format!("Set {classeur}"),
             set_code: code.to_owned(),
+            numero_deduit: false,
             rarete: rarete.to_owned(),
             quantite,
             qualite: "NM".into(),

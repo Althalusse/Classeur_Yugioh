@@ -28,30 +28,23 @@
 //! aussitôt — puis la recalcule d'après YGOPRODeck et envoie la liste
 //! complétée, qui remplace la première.
 //!
-//! # Un set que personne ne propose : Yugipedia — 2026-11-26
+//! # Les sets OCG hors base : la même logique — 2026-11-27
 //!
-//! Un set OCG sorti après la base et inconnu d'YGOPRODeck (« Original Artwork
-//! Collection ») n'est dans aucune liste. Sous les résultats, « Chercher … sur
-//! Yugipedia » cherche le terme tapé — code ou nom du set —, sur un fil
-//! (cf. [`ygo_app::sets_yugipedia`]) ; trouvé, le set est retenu et la liste,
-//! relue, le montre — marqué « via Yugipedia », créable comme un autre.
-//!
-//! # Les sets OCG récents, proposés d'office — 2026-11-26
-//!
-//! Après la liste de la base (et celle d'YGOPRODeck), le fil relève la
-//! chronologie des sets de Yugipedia (`sets_yugipedia::actualiser`, page
-//! gardée une semaine dans le cache) : les sets OCG sortis depuis le gel de la
-//! base et que rien ne propose sont retenus, et la liste relue les montre
-//! sans qu'on ait rien tapé. La recherche à la main reste pour un set que la
-//! chronologie n'a pas encore.
+//! Leurs pendants OCG, que YGOPRODeck ignore (cf.
+//! [`ygo_app::sets_yugipedia`]), suivent exactement ce chemin : un fichier que
+//! la MAJ BDD calcule d'après la chronologie Yugipedia, recalculé ici s'il
+//! manque ou date de plus d'une semaine, après celui des sets TCG ; la liste
+//! complétée remplace la précédente. Ils sont marqués « via Yugipedia ». Le
+//! bouton « Chercher … sur Yugipedia » de la 2.0.17 est retiré (« je ne
+//! comprends pas l'intérêt de devoir cliquer », « ça aurait dû suivre la
+//! logique des précédentes fonctions »).
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui;
 use ygo_app::selecteur::{self, SetDisponible, MAX_RESULTATS, MIN_RECHERCHE};
-use ygo_app::sets_hors_base;
+use ygo_app::{sets_hors_base, sets_yugipedia};
 use ygo_core::config::Config;
 use ygo_core::paths::Paths;
 
@@ -87,30 +80,6 @@ pub struct EcranSelecteur {
     retour: bool,
     /// Les artworks Yugipedia seront-ils complétés à la création ?
     avec_artworks: bool,
-    /// L'installation — la recherche Yugipedia y écrit le set qu'elle trouve.
-    racine: PathBuf,
-    /// Les noms de sets sont-ils montrés en français ?
-    francais: bool,
-    /// La recherche d'un set sur Yugipedia.
-    yugipedia: RechercheYugipedia,
-}
-
-/// La recherche d'un set OCG sur Yugipedia, quand la liste ne l'a pas.
-#[derive(Default)]
-struct RechercheYugipedia {
-    /// Le fil qui cherche, tant qu'il n'a pas répondu.
-    en_cours: Option<Receiver<ReponseYugipedia>>,
-    /// Le terme cherché.
-    terme: String,
-    /// Ce que la dernière recherche a donné, à dire sous la liste.
-    message: Option<String>,
-}
-
-/// Ce que rend le fil de la recherche : le mot pour l'utilisateur et, quand
-/// un set a été retenu, la liste relue qui le contient.
-struct ReponseYugipedia {
-    message: String,
-    sets: Option<Vec<SetDisponible>>,
 }
 
 impl std::fmt::Debug for EcranSelecteur {
@@ -125,7 +94,6 @@ impl EcranSelecteur {
     /// Ouvre l'écran et lance la lecture de la liste en arrière-plan.
     #[must_use]
     pub fn ouvrir(racine: PathBuf, ctx: egui::Context) -> Self {
-        let racine_ecran = racine.clone();
         let paths = Paths::depuis_racine(&racine);
         let config = Config::charger(paths.app_config());
         let francais = config.langue().code() == "FR";
@@ -144,24 +112,20 @@ impl EcranSelecteur {
                 );
                 // Sans base, rien à compléter : l'écran dit déjà quoi faire.
                 let base_lue = !sets.is_empty();
-                let completer = base_lue && sets_hors_base::a_rafraichir(&paths);
-                let proposes: HashSet<String> = sets
-                    .iter()
-                    .filter(|s| !s.via_yugipedia)
-                    .map(|s| s.code.clone())
-                    .collect();
+                let completer_tcg = base_lue && sets_hors_base::a_rafraichir(&paths);
+                let completer_ocg = base_lue && sets_yugipedia::a_rafraichir(&paths);
                 let _ = envoi.send(sets);
                 ctx.request_repaint();
+                // Chaque liste envoyée remplace la précédente (`recevoir`).
                 let relire = || {
                     let sets = selecteur::lister(&paths, francais).unwrap_or_default();
                     let _ = envoi.send(sets);
                     ctx.request_repaint();
                 };
-                if completer && rafraichir_hors_base(&paths) {
+                if completer_tcg && rafraichir_hors_base(&paths) {
                     relire();
                 }
-                // Chaque liste envoyée remplace la précédente (`recevoir`).
-                if base_lue && relever_sets_ocg(&paths, &proposes) {
+                if completer_ocg && rafraichir_ocg(&paths) {
                     relire();
                 }
             });
@@ -178,9 +142,6 @@ impl EcranSelecteur {
             lances: Vec::new(),
             retour: false,
             avec_artworks,
-            racine: racine_ecran,
-            francais,
-            yugipedia: RechercheYugipedia::default(),
         }
     }
 
@@ -232,65 +193,13 @@ impl EcranSelecteur {
             }
         }
     }
-
-    /// Lance la recherche du terme tapé sur Yugipedia, sur un fil.
-    fn chercher_sur_yugipedia(&mut self, ctx: egui::Context) {
-        let terme = self.terme.trim().to_owned();
-        if terme.is_empty() || self.yugipedia.en_cours.is_some() {
-            return;
-        }
-        let paths = Paths::depuis_racine(&self.racine);
-        let francais = self.francais;
-        let nom = terme.clone();
-        let (envoi, reception) = std::sync::mpsc::channel();
-        let fil = std::thread::Builder::new()
-            .name("ygo-yugipedia".to_owned())
-            .spawn(move || {
-                let _ = envoi.send(rechercher_yugipedia(&paths, &nom, francais));
-                ctx.request_repaint();
-            });
-        match fil {
-            Ok(_) => {
-                self.yugipedia = RechercheYugipedia {
-                    en_cours: Some(reception),
-                    terme,
-                    message: None,
-                };
-            }
-            Err(e) => self.yugipedia.message = Some(format!("Recherche non lancée : {e}")),
-        }
-    }
-
-    /// Récupère la réponse de la recherche Yugipedia : son message, et la
-    /// liste relue qui remplace la précédente quand un set a été retenu.
-    fn recevoir_yugipedia(&mut self) {
-        let Some(reception) = &self.yugipedia.en_cours else {
-            return;
-        };
-        match reception.try_recv() {
-            Ok(reponse) => {
-                self.yugipedia.en_cours = None;
-                self.yugipedia.message = Some(reponse.message);
-                if let Some(sets) = reponse.sets.filter(|s| !s.is_empty()) {
-                    self.chargement = Chargement::Prete(sets);
-                }
-            }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.yugipedia.en_cours = None;
-                self.yugipedia.message = Some("La recherche s'est interrompue.".to_owned());
-            }
-        }
-    }
 }
 
 impl eframe::App for EcranSelecteur {
     fn ui(&mut self, racine: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.recevoir();
-        self.recevoir_yugipedia();
         self.barre_du_haut(racine);
         self.bandeau_lances(racine);
-        let mut chercher = false;
         egui::CentralPanel::default().show(racine, |ui| {
             let Chargement::Prete(sets) = &self.chargement else {
                 ui.vertical_centered(|ui| {
@@ -336,7 +245,6 @@ impl eframe::App for EcranSelecteur {
                 ui.vertical_centered(|ui| {
                     ui.add_space(64.0);
                     ui.heading(format!("Aucun set ne correspond à « {} ».", self.terme.trim()));
-                    chercher = ligne_yugipedia(ui, &self.terme, &self.yugipedia);
                 });
                 return;
             }
@@ -357,7 +265,6 @@ impl eframe::App for EcranSelecteur {
                         demande = Some(set.code.clone());
                     }
                 }
-                chercher = ligne_yugipedia(ui, &self.terme, &self.yugipedia);
             });
             if let Some(code) = demande {
                 if !self.lances.contains(&code) {
@@ -366,9 +273,6 @@ impl eframe::App for EcranSelecteur {
                 self.creer = Some(code);
             }
         });
-        if chercher {
-            self.chercher_sur_yugipedia(racine.ctx().clone());
-        }
     }
 }
 
@@ -467,125 +371,38 @@ fn rafraichir_hors_base(paths: &Paths) -> bool {
     }
 }
 
-/// Retient d'office les sets OCG récents d'après la chronologie Yugipedia
-/// ([`ygo_app::sets_yugipedia::actualiser`]) — sur le fil du sélecteur, jamais
-/// sur celui du rendu. Rend `true` si des sets ont été ajoutés : la liste est
-/// alors relue.
+/// Recalcule `bdd/sets_yugipedia.json` d'après la chronologie Yugipedia
+/// ([`sets_yugipedia::rafraichir`]) — le pendant OCG de
+/// [`rafraichir_hors_base`]. Rend `true` si le fichier a changé de contenu.
 ///
-/// La chronologie est gardée une semaine dans le cache HTTP : le plus souvent,
-/// rien ne part.
-fn relever_sets_ocg(paths: &Paths, proposes: &HashSet<String>) -> bool {
+/// Sur le fil du sélecteur, jamais sur celui du rendu. La chronologie est
+/// gardée une semaine dans le cache HTTP : le plus souvent, rien ne part.
+fn rafraichir_ocg(paths: &Paths) -> bool {
+    let avant = sets_yugipedia::lire(paths);
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(erreur = %e, "sets OCG récents : runtime indisponible");
+            tracing::warn!(erreur = %e, "sets OCG hors base : runtime indisponible");
             return false;
         }
     };
     let client = match ygo_sources::ClientHttp::new() {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!(erreur = %e, "sets OCG récents : client HTTP indisponible");
+            tracing::warn!(erreur = %e, "sets OCG hors base : client HTTP indisponible");
             return false;
         }
     };
-    match runtime.block_on(ygo_app::sets_yugipedia::actualiser(
-        paths, &client, proposes,
-    )) {
-        Ok(nouveaux) => !nouveaux.is_empty(),
+    match runtime.block_on(sets_yugipedia::rafraichir(paths, &client)) {
+        Ok(apres) => apres != avant,
         Err(e) => {
-            tracing::warn!(erreur = %e, "sets OCG récents : chronologie non relue");
+            tracing::warn!(erreur = %e, "sets OCG hors base : liste non recalculée");
             false
         }
     }
-}
-
-/// Cherche un set sur Yugipedia — sur le fil de la recherche, jamais sur
-/// celui du rendu. Le cache HTTP, activé au démarrage, garde la réponse
-/// trente jours.
-fn rechercher_yugipedia(paths: &Paths, nom: &str, francais: bool) -> ReponseYugipedia {
-    use ygo_app::sets_yugipedia::{self, Recherche};
-
-    let echec = |message: String| ReponseYugipedia {
-        message,
-        sets: None,
-    };
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(r) => r,
-        Err(e) => return echec(format!("Recherche impossible : {e}")),
-    };
-    let client = match ygo_sources::ClientHttp::new() {
-        Ok(c) => c,
-        Err(e) => return echec(format!("Recherche impossible : {e}")),
-    };
-    match runtime.block_on(sets_yugipedia::chercher(paths, &client, nom)) {
-        Ok(Recherche::Trouve(set)) => ReponseYugipedia {
-            message: format!(
-                "Trouvé sur Yugipedia : {} — {}, {} numéros. « Créer » le bâtit depuis sa \
-                 liste de cartes.",
-                set.code, set.nom, set.nb_cartes
-            ),
-            sets: selecteur::lister(paths, francais).ok(),
-        },
-        Ok(Recherche::DejaDansLaBase(code)) => echec(format!(
-            "« {code} » est déjà dans la liste : cherchez-le par son code."
-        )),
-        Ok(Recherche::PageIntrouvable) => echec(format!(
-            "Rien sur Yugipedia pour « {nom} » : ni set OCG à ce code, ni liste de cartes OCG \
-             à ce nom. Tapez le code du set (« YAC1 ») ou son nom anglais, tel que Yugipedia \
-             l'écrit (« Original Artwork Collection »)."
-        )),
-        Ok(Recherche::Plusieurs(noms)) => echec(format!(
-            "Plusieurs sets commencent ainsi sur Yugipedia : {}. Tapez le nom complet.",
-            noms.join(" · ")
-        )),
-        Ok(Recherche::SansNumero(titre)) => echec(format!(
-            "{titre} : aucun numéro de carte japonais exploitable."
-        )),
-        Err(e) => echec(format!("Yugipedia n'a pas répondu : {e}")),
-    }
-}
-
-/// La ligne qui propose de chercher le terme sur Yugipedia, et ce que la
-/// dernière recherche a donné. Rend `true` si la recherche est demandée.
-fn ligne_yugipedia(ui: &mut egui::Ui, terme: &str, recherche: &RechercheYugipedia) -> bool {
-    let mut demande = false;
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        if recherche.en_cours.is_some() {
-            ui.spinner();
-            ui.label(format!(
-                "Recherche de « {} » sur Yugipedia…",
-                recherche.terme
-            ));
-        } else {
-            ui.label(egui::RichText::new("Pas dans la liste ?").weak());
-            if ui
-                .button(format!("Chercher « {} » sur Yugipedia", terme.trim()))
-                .on_hover_text(
-                    "Les sets OCG récents absents de la base sont proposés d'office, \
-                     d'après la chronologie de Yugipedia (relue chaque semaine). Pour \
-                     un set plus récent encore : tapez son code (« YAC1 ») ou son nom \
-                     anglais, tel que Yugipedia l'écrit (« Original Artwork \
-                     Collection »). Le classeur sera bâti depuis sa liste de cartes.",
-                )
-                .clicked()
-            {
-                demande = true;
-            }
-        }
-    });
-    if let Some(message) = &recherche.message {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(message.as_str()).small());
-    }
-    demande
 }
 
 /// Une carte de set. Rend `true` si la création est demandée.
@@ -662,9 +479,6 @@ mod tests {
             lances: Vec::new(),
             retour: false,
             avec_artworks: true,
-            racine: PathBuf::new(),
-            francais: false,
-            yugipedia: RechercheYugipedia::default(),
         };
         assert!(matches!(ecran.chargement, Chargement::EnCours(_)));
 
@@ -690,9 +504,6 @@ mod tests {
             lances: Vec::new(),
             retour: false,
             avec_artworks: true,
-            racine: PathBuf::new(),
-            francais: false,
-            yugipedia: RechercheYugipedia::default(),
         };
         ecran.recevoir();
         assert!(matches!(ecran.chargement, Chargement::EnCours(_)));
@@ -712,9 +523,6 @@ mod tests {
             lances: Vec::new(),
             retour: false,
             avec_artworks: true,
-            racine: PathBuf::new(),
-            francais: false,
-            yugipedia: RechercheYugipedia::default(),
         };
         assert!(ecran.lances.is_empty());
 
@@ -745,85 +553,11 @@ mod tests {
             lances: vec!["RA02".to_owned()],
             retour: true,
             avec_artworks: true,
-            racine: PathBuf::new(),
-            francais: false,
-            yugipedia: RechercheYugipedia::default(),
         };
         assert_eq!(ecran.creation_demandee().as_deref(), Some("RA02"));
         assert_eq!(ecran.creation_demandee(), None, "une seule fois");
         assert!(ecran.retour_demande());
         assert!(!ecran.retour_demande(), "une seule fois");
-    }
-
-    /// La réponse de la recherche Yugipedia : son message est gardé, la
-    /// liste relue remplace la précédente ; sans liste, rien ne change ; un
-    /// fil mort ne laisse pas l'écran chercher pour toujours.
-    #[test]
-    fn la_recherche_yugipedia_rend_son_message_et_sa_liste() {
-        let (_envoi_liste, reception_liste) = std::sync::mpsc::channel::<Vec<SetDisponible>>();
-        let mut ecran = EcranSelecteur {
-            chargement: Chargement::EnCours(reception_liste),
-            suite: None,
-            terme: "Original Artwork Collection".to_owned(),
-            focus: false,
-            creer: None,
-            lances: Vec::new(),
-            retour: false,
-            avec_artworks: true,
-            racine: PathBuf::new(),
-            francais: false,
-            yugipedia: RechercheYugipedia::default(),
-        };
-        ecran.chargement = Chargement::Prete(vec![set_test("RA05")]);
-
-        let (envoi, reception) = std::sync::mpsc::channel();
-        ecran.yugipedia.en_cours = Some(reception);
-        ecran.recevoir_yugipedia();
-        assert!(ecran.yugipedia.en_cours.is_some(), "rien n'est arrivé");
-
-        let mut yac1 = set_test("YAC1-JP");
-        yac1.via_yugipedia = true;
-        envoi
-            .send(ReponseYugipedia {
-                message: "Trouvé".to_owned(),
-                sets: Some(vec![set_test("RA05"), yac1]),
-            })
-            .unwrap();
-        ecran.recevoir_yugipedia();
-        assert!(ecran.yugipedia.en_cours.is_none());
-        assert_eq!(ecran.yugipedia.message.as_deref(), Some("Trouvé"));
-        match &ecran.chargement {
-            Chargement::Prete(sets) => {
-                assert_eq!(sets.len(), 2);
-                assert!(sets[1].via_yugipedia);
-            }
-            Chargement::EnCours(_) => panic!("la liste a disparu"),
-        }
-
-        let (envoi, reception) = std::sync::mpsc::channel();
-        ecran.yugipedia.en_cours = Some(reception);
-        envoi
-            .send(ReponseYugipedia {
-                message: "Introuvable".to_owned(),
-                sets: None,
-            })
-            .unwrap();
-        ecran.recevoir_yugipedia();
-        assert_eq!(ecran.yugipedia.message.as_deref(), Some("Introuvable"));
-        assert!(
-            matches!(&ecran.chargement, Chargement::Prete(sets) if sets.len() == 2),
-            "sans liste, la liste reste"
-        );
-
-        let (envoi, reception) = std::sync::mpsc::channel::<ReponseYugipedia>();
-        ecran.yugipedia.en_cours = Some(reception);
-        drop(envoi);
-        ecran.recevoir_yugipedia();
-        assert!(ecran.yugipedia.en_cours.is_none());
-        assert_eq!(
-            ecran.yugipedia.message.as_deref(),
-            Some("La recherche s'est interrompue.")
-        );
     }
 
     fn set_test(code: &str) -> SetDisponible {
@@ -852,9 +586,6 @@ mod tests {
             lances: Vec::new(),
             retour: false,
             avec_artworks: true,
-            racine: PathBuf::new(),
-            francais: false,
-            yugipedia: RechercheYugipedia::default(),
         };
         envoi.send(vec![set_test("RA05")]).unwrap();
         ecran.recevoir();
