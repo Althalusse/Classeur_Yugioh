@@ -60,6 +60,7 @@ pub mod ordres_cardmarket;
 pub mod overframe;
 pub mod possession;
 pub mod raretes;
+pub mod raretes_retirees;
 pub mod replis;
 pub mod scanflip;
 pub mod scans;

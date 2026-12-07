@@ -1195,6 +1195,7 @@ pub async fn creer(
         a_verifier: Vec::new(),
     };
     let ecrites = ecrire_classeur(&chemin_db, &lignes, &ecarts)?;
+    semer_raretes_retirees(paths, &code, &chemin_db);
     if let Some(overrides) = greffons.appliquer_overrides {
         overrides(&chemin_db);
     }
@@ -1232,6 +1233,16 @@ pub async fn creer(
         artworks,
         raretes: bilan_raretes,
     })
+}
+
+/// Les raretés retirées de tous les classeurs, dans les Options, valent pour
+/// un classeur neuf (2026-12-07, [`crate::raretes_retirees::semer`]). Un
+/// échec ne coûte pas le classeur : il est journalisé, et la rareté se retire
+/// à la main.
+fn semer_raretes_retirees(paths: &Paths, code: &str, chemin_db: &Path) {
+    if let Err(e) = crate::raretes_retirees::semer(paths, chemin_db) {
+        tracing::warn!(classeur = %code, erreur = %e, "raretés retirées non reportées");
+    }
 }
 
 /// Bâtit le classeur d'un set que seule Yugipedia connaît — 2026-11-26.
@@ -1272,6 +1283,7 @@ async fn creer_depuis_yugipedia(
         ..crate::classeur::Ecarts::default()
     };
     ecrire_classeur(&chemin_db, &[], &ecarts)?;
+    semer_raretes_retirees(paths, code, &chemin_db);
 
     let reference = ygo_core::rarity::Priorites::charger(paths.rarity_config());
     let bilan = match numeros_absents::remplir(paths, client, code, &set.nom, &reference).await {

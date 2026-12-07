@@ -36,6 +36,7 @@
 //! | `bandeau_toujours_visible` | booléen | `true` | le bandeau (nom, numéro · rareté, badges et prix) au bas de chaque carte du classeur sans attendre le survol |
 //! | `annonces_cardmarket` | `"fr"`, `"en"`, `"de"`, `"it"`, `"es"`, `"pt"`, `"toutes"` | `fr` | langue des annonces sur laquelle s'ouvre la page Cardmarket d'une carte TCG ; valeur inconnue → défaut |
 //! | `inclure_sets_ocg_jp` | booléen | — | **ignorée** : l'inclusion OCG-JP est forcée depuis la V1.0.4 |
+//! | `raretes_retirees` | liste de libellés | `[]` | les raretés retirées de **tous** les classeurs (2026-12-07) ; vides et doublons (casse ignorée) retirés — cf. [`normaliser_raretes_retirees`] |
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -64,6 +65,7 @@ const CLE_CLASSEURS_ALIGNES: &str = "classeurs_alignes_version";
 const CLE_PRIX_SUR_LES_CARTES: &str = "prix_sur_les_cartes";
 const CLE_BANDEAU_PERMANENT: &str = "bandeau_toujours_visible";
 const CLE_ANNONCES_CARDMARKET: &str = "annonces_cardmarket";
+const CLE_RARETES_RETIREES: &str = "raretes_retirees";
 
 /// Plus petite grille acceptée (`preferences._GRILLE_MIN`).
 pub const GRILLE_MIN: u8 = 3;
@@ -547,6 +549,20 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// Les raretés retirées de **tous** les classeurs — 2026-12-07 (« retirer
+    /// une rareté d'un classeur, ou totalement celle-ci, comme les Grand Master
+    /// Rare »).
+    ///
+    /// Chaque classeur porte sa propre liste (`ygo_app::raretes_retirees`) :
+    /// celle-ci est ce que les Options y ont mis partout, et ce qu'un classeur
+    /// neuf reçoit à sa création. Vide par défaut.
+    pub fn raretes_retirees(&self) -> Vec<String> {
+        let Some(Value::Array(items)) = self.brut(CLE_RARETES_RETIREES) else {
+            return Vec::new();
+        };
+        normaliser_raretes_retirees(items.iter().filter_map(Value::as_str))
+    }
+
     /// La version de l'application qui a réaligné les classeurs sur Yugipedia
     /// pour la dernière fois. `None` : jamais, ou avant que la clé existe.
     ///
@@ -733,6 +749,22 @@ impl Config {
         Ok(langue)
     }
 
+    /// Écrit les raretés retirées de tous les classeurs, normalisées
+    /// ([`normaliser_raretes_retirees`]). Rend la liste écrite.
+    ///
+    /// N'écrit **que** la liste des Options : la porter dans chaque classeur est
+    /// l'affaire de `ygo_app::raretes_retirees`, qui appelle celle-ci.
+    ///
+    /// # Errors
+    ///
+    /// Si `app_config.json` n'a pas pu être écrit.
+    pub fn definir_raretes_retirees(&self, noms: &[String]) -> Result<Vec<String>> {
+        let liste = normaliser_raretes_retirees(noms.iter().map(String::as_str));
+        let valeur: Vec<Value> = liste.iter().map(|n| Value::from(n.as_str())).collect();
+        self.definir(CLE_RARETES_RETIREES, Value::from(valeur))?;
+        Ok(liste)
+    }
+
     /// Note la version de l'application qui vient de réaligner les classeurs.
     ///
     /// # Errors
@@ -750,6 +782,38 @@ impl Config {
     pub fn langues_locales_actives(&self) -> &'static [&'static str] {
         &["en", "eu", "jp"]
     }
+}
+
+/// Une liste de raretés retirées, mise en forme — 2026-12-07 : libellés
+/// rognés, vides écartés, doublons retirés **sans égard à la casse** (le
+/// premier écrit l'emporte), triés sans égard à la casse.
+///
+/// La même règle pour la liste des Options et pour celle de chaque classeur :
+/// une seule fonction, deux appelants.
+///
+/// ```
+/// use ygo_core::config::normaliser_raretes_retirees;
+///
+/// assert_eq!(
+///     normaliser_raretes_retirees([" Grand Master Rare ", "", "grand master rare", "Common"]),
+///     ["Common", "Grand Master Rare"]
+/// );
+/// ```
+#[must_use]
+pub fn normaliser_raretes_retirees<'a, I>(noms: I) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut liste: Vec<String> = Vec::new();
+    for nom in noms {
+        let nom = nom.trim();
+        if nom.is_empty() || liste.iter().any(|n| n.eq_ignore_ascii_case(nom)) {
+            continue;
+        }
+        liste.push(nom.to_owned());
+    }
+    liste.sort_by_key(|n| n.to_ascii_lowercase());
+    liste
 }
 
 /// Ramène une suite de codes à un ordre de tri complet et sans doublon.
@@ -845,6 +909,40 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    /// Les raretés retirées de tous les classeurs : lues, écrites,
+    /// normalisées, et vides tant que rien n'est retiré (2026-12-07).
+    #[test]
+    fn raretes_retirees_lues_et_ecrites() {
+        assert!(config_avec(json!({})).raretes_retirees().is_empty());
+        assert!(
+            config_avec(json!({ "raretes_retirees": "Grand Master Rare" }))
+                .raretes_retirees()
+                .is_empty(),
+            "pas une liste : rien"
+        );
+        assert_eq!(
+            config_avec(json!({ "raretes_retirees": ["Grand Master Rare", 3, " ", "Common"] }))
+                .raretes_retirees(),
+            ["Common", "Grand Master Rare"]
+        );
+
+        let dossier = tempfile::tempdir().unwrap();
+        let cfg = Config::charger(dossier.path().join("app_config.json"));
+        let ecrite = cfg
+            .definir_raretes_retirees(&[
+                "grand master rare".to_owned(),
+                "Grand Master Rare".to_owned(),
+            ])
+            .unwrap();
+        assert_eq!(ecrite, ["grand master rare"], "le premier écrit l'emporte");
+        let relue = Config::charger(dossier.path().join("app_config.json"));
+        assert_eq!(relue.raretes_retirees(), ["grand master rare"]);
+        assert!(cfg.definir_raretes_retirees(&[]).unwrap().is_empty());
+        assert!(Config::charger(dossier.path().join("app_config.json"))
+            .raretes_retirees()
+            .is_empty());
+    }
 
     fn config_avec(valeur: Value) -> Config {
         let cfg = Config::en_memoire();

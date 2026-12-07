@@ -89,7 +89,7 @@ pub fn de_la_set_list(entrees: &[EntreeSetList], prefixe: &str) -> BTreeMap<Stri
 
 /// La table `meta` existe-t-elle ? Un classeur très ancien peut ne pas
 /// l'avoir.
-fn a_meta(conn: &Connection) -> Result<bool> {
+pub(crate) fn a_meta(conn: &Connection) -> Result<bool> {
     Ok(conn
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")?
         .exists([])?)

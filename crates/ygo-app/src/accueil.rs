@@ -200,8 +200,17 @@ pub fn meta_classeur(chemin: &Path, grille_defaut: (u8, u8)) -> MetaClasseur {
 
 /// Le corps de [`meta_classeur`], séparé pour être jouable sur une connexion.
 fn lire_meta(conn: &Connection, grille_defaut: (u8, u8)) -> Result<MetaClasseur> {
+    // Les raretés retirées du classeur ne comptent pas (2026-12-07) — sauf
+    // une ligne possédée, qui garde sa case.
     let cartes: usize = conn
-        .query_row("SELECT COUNT(*) FROM cards", [], |l| l.get(0))
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM cards WHERE {}",
+                crate::raretes_retirees::condition(conn)
+            ),
+            [],
+            |l| l.get(0),
+        )
         .unwrap_or(0);
 
     let cle = |cle: &str| -> Option<u8> {

@@ -2442,15 +2442,18 @@ pub fn offres_du_classeur(
             defaut.to_owned()
         }
     };
+    // Une rareté retirée du classeur n'a pas d'offre à chercher : elle ne
+    // manque pas (2026-12-07). Une possédée reste.
     let sql = format!(
         "SELECT rowid, COALESCE(set_code, ''), COALESCE(rarity, ''), COALESCE(name, ''), \
                 {}, COALESCE(quantite, 0), {}, {}, {}, {} \
-         FROM cards ORDER BY sort_order, rowid",
+         FROM cards WHERE {} ORDER BY sort_order, rowid",
         colonne("card_uuid", "''"),
         colonne("card_image_uuid", "''"),
         colonne("card_image_url", "''"),
         colonne("extended_art", "0"),
         colonne("card_image_id", "0"),
+        crate::raretes_retirees::condition(classeur),
     );
     /// Ce qu'il faut d'une ligne pour sa demande.
     struct Brute {

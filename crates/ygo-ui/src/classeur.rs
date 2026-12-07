@@ -150,6 +150,9 @@ pub struct EcranClasseur {
     ecarts: Option<ygo_app::classeur::Ecarts>,
     /// Le détail des écarts est-il déplié ?
     detail_ecarts: bool,
+    /// Les raretés retirées de ce classeur, et ce qu'elles masquent
+    /// (2026-12-07) — relues après chaque retrait ou remise.
+    retirees: Vec<ygo_app::raretes_retirees::Retiree>,
 
     /// Le prix d'un exemplaire de chaque ligne, chiffré une fois à
     /// l'ouverture : la valeur se refait ensuite de mémoire, à chaque
@@ -220,6 +223,8 @@ impl EcranClasseur {
         let duree_chargement = depart.elapsed();
 
         let ecarts = ygo_app::classeur::ecarts_du_classeur(&chemin);
+        let retirees =
+            ygo_app::raretes_retirees::bilan(&conn, &config.raretes_retirees()).unwrap_or_default();
         let raretes = classeur::raretes_disponibles(&toutes);
         let filtres = Filtres::default();
         let debut = Instant::now();
@@ -285,6 +290,7 @@ impl EcranClasseur {
             largeur_navigation: 0.0,
             ecarts,
             detail_ecarts: false,
+            retirees,
             prix: None,
             chiffrage,
             prix_sur_les_cartes,
@@ -448,6 +454,7 @@ impl eframe::App for EcranClasseur {
         self.relever_les_prix(racine.ctx());
         self.barre_du_haut(racine);
         self.bandeau_ecarts(racine);
+        self.bandeau_retirees(racine);
         self.barre_du_bas(racine);
         self.pages(racine);
         self.montrer_la_fiche(racine.ctx());
@@ -841,6 +848,102 @@ impl EcranClasseur {
             }
             ui.add_space(4.0);
         });
+    }
+
+    /// Les raretés retirées de ce classeur, chacune avec de quoi la remettre
+    /// (2026-12-07). Rien n'est retiré en silence : tant qu'une rareté l'est,
+    /// l'écran le dit, et dit combien de cartes elle masque.
+    ///
+    /// Seules celles qui touchent une ligne du classeur : retirée de tous les
+    /// classeurs, la Grand Master Rare n'a rien à dire à un set qui n'en a
+    /// pas.
+    fn bandeau_retirees(&mut self, racine: &mut egui::Ui) {
+        if !self.retirees.iter().any(|r| r.masquees + r.gardees > 0) {
+            return;
+        }
+        let mut demande: Option<Action> = None;
+        egui::Panel::top("retirees").show(racine, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("✂").color(egui::Color32::from_rgb(150, 150, 160)));
+                ui.label(egui::RichText::new("Retirées de ce classeur :").weak());
+                for retiree in self.retirees.iter().filter(|r| r.masquees + r.gardees > 0) {
+                    ui.add_space(6.0);
+                    ui.label(texte_de_la_retiree(retiree));
+                    let remettre = |partout| Action::RemettreRarete {
+                        rarete: retiree.nom.clone(),
+                        partout,
+                    };
+                    if retiree.partout {
+                        if ui
+                            .small_button("remettre ici")
+                            .on_hover_text(
+                                "Retirée de tous les classeurs dans les Options : la remettre \
+                                 dans celui-ci seulement",
+                            )
+                            .clicked()
+                        {
+                            demande = Some(remettre(false));
+                        }
+                        if ui
+                            .small_button("remettre partout")
+                            .on_hover_text(
+                                "La remettre dans tous les classeurs, et la sortir des Options",
+                            )
+                            .clicked()
+                        {
+                            demande = Some(remettre(true));
+                        }
+                    } else if ui
+                        .small_button("remettre")
+                        .on_hover_text("Ses cartes reprennent leur case")
+                        .clicked()
+                    {
+                        demande = Some(remettre(false));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        });
+        if let Some(action) = demande {
+            self.en_attente.push(action);
+        }
+    }
+
+    /// Retire une rareté de ce classeur — ou de tous —, ou l'y remet, puis
+    /// recharge : ses cartes perdent ou reprennent leur case (2026-12-07).
+    ///
+    /// Par NOTRE connexion pour ce classeur-ci : l'écran en est le seul
+    /// écrivain tant qu'il est ouvert (règle R3).
+    fn changer_rarete(&mut self, rarete: &str, partout: bool, retrait: bool) {
+        use ygo_app::raretes_retirees as rr;
+        let ouvert = Some((self.code.as_str(), &self.conn));
+        let resultat = match (partout, retrait) {
+            (false, true) => rr::retirer(&self.conn, rarete).map(|_| None),
+            (false, false) => rr::remettre(&self.conn, rarete).map(|_| None),
+            (true, true) => rr::retirer_partout(&self.paths, rarete, ouvert).map(Some),
+            (true, false) => rr::remettre_partout(&self.paths, rarete, ouvert).map(Some),
+        };
+        match resultat {
+            Ok(fait) => {
+                tracing::info!(
+                    classeur = %self.code,
+                    rarete,
+                    retrait,
+                    classeurs = fait.as_ref().map_or(1, |f| f.classeurs),
+                    "raretés retirées"
+                );
+                for echec in fait.iter().flat_map(|f| &f.echecs) {
+                    tracing::warn!(echec = %echec, "rareté non reportée");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(classeur = %self.code, rarete, erreur = %e, "rareté non retirée");
+            }
+        }
+        let globales = Config::charger(self.paths.app_config()).raretes_retirees();
+        self.retirees = ygo_app::raretes_retirees::bilan(&self.conn, &globales).unwrap_or_default();
+        self.recharger();
     }
 
     /// La liste des correspondances, sous le champ de recherche.
@@ -1370,6 +1473,14 @@ impl EcranClasseur {
                 }
                 Action::Qualite(rowid) => {
                     self.ouvrir_la_qualite(rowid);
+                    continue;
+                }
+                Action::RetirerRarete { rarete, partout } => {
+                    self.changer_rarete(&rarete, partout, true);
+                    continue;
+                }
+                Action::RemettreRarete { rarete, partout } => {
+                    self.changer_rarete(&rarete, partout, false);
                     continue;
                 }
                 // L'écran est le seul écrivain de ce classeur tant qu'il est
@@ -1909,6 +2020,7 @@ impl EcranClasseur {
         let numero = carte.numero_affiche();
         let deduit = carte.numero_deduit;
         let quantite = carte.quantite;
+        let rarete = carte.rarete.trim().to_owned();
         reponse.context_menu(|ui| {
             ui.label(egui::RichText::new(&nom).strong());
             let etiquette = ui.label(egui::RichText::new(&numero).small().weak());
@@ -1959,6 +2071,34 @@ impl EcranClasseur {
             {
                 self.en_attente.push(Action::Qualite(rowid));
                 ui.close();
+            }
+            // ── Une rareté qu'on ne collectionne pas (2026-12-07) ────────
+            if !rarete.is_empty() {
+                ui.separator();
+                ui.menu_button(format!("Retirer « {rarete} »"), |ui| {
+                    for (libelle, aide, partout) in [
+                        (
+                            "De ce classeur",
+                            "Ses cartes n'y ont plus de case, sauf celles que vous possédez. \
+                             Le bandeau du classeur permet de la remettre.",
+                            false,
+                        ),
+                        (
+                            "De tous les classeurs",
+                            "Ici, dans tous les classeurs, et dans ceux que vous créerez. \
+                             Les Options, en bas de page, permettent de la remettre.",
+                            true,
+                        ),
+                    ] {
+                        if ui.button(libelle).on_hover_text(aide).clicked() {
+                            self.en_attente.push(Action::RetirerRarete {
+                                rarete: rarete.clone(),
+                                partout,
+                            });
+                            ui.close();
+                        }
+                    }
+                });
             }
         });
     }
@@ -2028,6 +2168,42 @@ pub fn libelle_du_tri(tri: TriPrix) -> &'static str {
     }
 }
 
+/// Ce que le bandeau dit d'une rareté retirée (2026-12-07).
+///
+/// ```
+/// use ygo_app::raretes_retirees::Retiree;
+/// use ygo_ui::classeur::texte_de_la_retiree;
+///
+/// let gmr = |masquees, gardees, partout| Retiree {
+///     nom: "Grand Master Rare".to_owned(),
+///     masquees,
+///     gardees,
+///     partout,
+/// };
+/// assert_eq!(texte_de_la_retiree(&gmr(18, 0, false)), "« Grand Master Rare » (18 cartes)");
+/// assert_eq!(
+///     texte_de_la_retiree(&gmr(1, 2, true)),
+///     "« Grand Master Rare » (1 carte, 2 possédées gardées, aussi dans les Options)"
+/// );
+/// ```
+#[must_use]
+pub fn texte_de_la_retiree(retiree: &ygo_app::raretes_retirees::Retiree) -> String {
+    let mut details = vec![if retiree.masquees <= 1 {
+        format!("{} carte", retiree.masquees)
+    } else {
+        format!("{} cartes", retiree.masquees)
+    }];
+    match retiree.gardees {
+        0 => {}
+        1 => details.push("1 possédée gardée".to_owned()),
+        n => details.push(format!("{n} possédées gardées")),
+    }
+    if retiree.partout {
+        details.push("aussi dans les Options".to_owned());
+    }
+    format!("« {} » ({})", retiree.nom, details.join(", "))
+}
+
 /// La ligne du détail des écarts pour une fausse rareté écartée : pourquoi,
 /// selon son motif.
 ///
@@ -2076,7 +2252,7 @@ pub fn texte_du_fantome(fantome: &ygo_app::raretes::Fantome) -> String {
 /// Les actions sont mises en attente pendant le dessin puis appliquées après :
 /// modifier la liste des cartes au milieu de son parcours n'est pas possible,
 /// et le faire par un drapeau dispersé serait pire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Ajouter `delta` à la quantité d'une carte.
     Ajuster {
@@ -2105,6 +2281,21 @@ pub enum Action {
     /// Ouvrir la fenêtre « Qualité… » d'une carte — ses exemplaires, un par
     /// un (R5, devenu S15 le 2026-10-01).
     Qualite(i64),
+    /// Retirer une rareté de ce classeur, ou de tous (2026-12-07) — cf.
+    /// [`ygo_app::raretes_retirees`].
+    RetirerRarete {
+        /// Le libellé, tel que la ligne le porte.
+        rarete: String,
+        /// De tous les classeurs, et des Options ?
+        partout: bool,
+    },
+    /// Remettre une rareté retirée.
+    RemettreRarete {
+        /// Le libellé, tel que la liste l'écrit.
+        rarete: String,
+        /// Dans tous les classeurs, en la sortant des Options ?
+        partout: bool,
+    },
 }
 
 /// Dispose les cases d'une page en `lignes` rangées de `colonnes`.

@@ -194,6 +194,11 @@ pub fn fichier_depuis_url(url: &str) -> Option<String> {
 /// SQLite le suivait déjà sur les 24 classeurs du poste, il est désormais
 /// garanti.
 ///
+/// # Les raretés retirées — 2026-12-07
+///
+/// Une rareté que le classeur a retirée n'a plus de case, sauf sur une ligne
+/// possédée ([`crate::raretes_retirees`]).
+///
 /// # Une version, un artwork — 2026-11-28
 ///
 /// Une image externe dit quelle illustration elle montre — le suffixe de son
@@ -231,7 +236,7 @@ pub fn charger(
     } else {
         "0"
     };
-    let affichees = clause_affichage(a_custom);
+    let affichees = clause_affichage(a_custom, &crate::raretes_retirees::condition(conn));
 
     let sql = format!(
         "SELECT rowid, card_image_url, {expression_nom}, rarity, set_code, \
@@ -284,18 +289,21 @@ pub fn charger(
 }
 
 /// Le critère d'affichage, tel que la requête l'écrit : une image — URL ou
-/// identifiant —, ou un ajout manuel quand la colonne existe.
+/// identifiant —, ou un ajout manuel quand la colonne existe ; et, depuis le
+/// 2026-12-07, une rareté que le classeur n'a pas retirée, ou une ligne
+/// possédée (`retirees`, [`crate::raretes_retirees::condition`]).
 ///
 /// Écrit **une fois**, pour [`charger`], qui montre les cartes, et pour
 /// [`nb_affichees`], qui les compte. L'accueil compte ses feuilles sur ce que
 /// l'écran du classeur montre : deux clauses jumelles finiraient par diverger,
 /// et la tuile annoncerait une feuille de plus ou de moins que le classeur.
-fn clause_affichage(a_custom: bool) -> &'static str {
-    if a_custom {
+fn clause_affichage(a_custom: bool, retirees: &str) -> String {
+    let image = if a_custom {
         "card_image_url IS NOT NULL OR card_image_id IS NOT NULL OR is_custom = 1"
     } else {
         "card_image_url IS NOT NULL OR card_image_id IS NOT NULL"
-    }
+    };
+    format!("({image}) AND {retirees}")
 }
 
 /// Le nombre de cartes que l'écran du classeur montre, filtres à part — la
@@ -313,7 +321,7 @@ pub fn nb_affichees(conn: &Connection) -> Result<usize> {
     let a_custom = colonnes.iter().any(|c| c == "is_custom");
     let sql = format!(
         "SELECT COUNT(*) FROM cards WHERE {}",
-        clause_affichage(a_custom)
+        clause_affichage(a_custom, &crate::raretes_retirees::condition(conn))
     );
     Ok(conn.query_row(&sql, [], |l| l.get(0))?)
 }

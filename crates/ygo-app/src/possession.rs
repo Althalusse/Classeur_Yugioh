@@ -120,16 +120,23 @@ pub fn ajuster(
 /// posséder, comme au « + ». L'état et l'édition déjà renseignés ne sont pas
 /// touchés.
 pub fn tout_posseder(conn: &Connection, defauts: &Defauts) -> Result<usize> {
+    // Une rareté retirée du classeur n'entre pas dans la collection
+    // (2026-12-07) : elle n'a pas de case.
+    let retirees = crate::raretes_retirees::condition(conn);
     let entrantes: Vec<i64> = {
-        let mut r = conn.prepare("SELECT rowid FROM cards WHERE COALESCE(quantite, 0) <= 0")?;
+        let mut r = conn.prepare(&format!(
+            "SELECT rowid FROM cards WHERE COALESCE(quantite, 0) <= 0 AND {retirees}"
+        ))?;
         let v = r
             .query_map([], |l| l.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         v
     };
     let n = conn.execute(
-        "UPDATE cards SET possessed = 1, quantite = 1
-          WHERE COALESCE(quantite, 0) <= 0",
+        &format!(
+            "UPDATE cards SET possessed = 1, quantite = 1
+              WHERE COALESCE(quantite, 0) <= 0 AND {retirees}"
+        ),
         (),
     )?;
     for rowid in entrantes {
@@ -207,11 +214,16 @@ impl Etat {
 ///
 /// Rend une erreur si la base est illisible.
 pub fn etat(conn: &Connection) -> Result<Etat> {
+    // Les raretés retirées du classeur ne comptent pas (2026-12-07).
     let (lignes, possedees, exemplaires): (i64, i64, i64) = conn.query_row(
-        "SELECT COUNT(*),
-                COALESCE(SUM(COALESCE(quantite, 0) > 0), 0),
-                COALESCE(SUM(COALESCE(quantite, 0)), 0)
-           FROM cards",
+        &format!(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(COALESCE(quantite, 0) > 0), 0),
+                    COALESCE(SUM(COALESCE(quantite, 0)), 0)
+               FROM cards
+              WHERE {}",
+            crate::raretes_retirees::condition(conn)
+        ),
         [],
         |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
     )?;

@@ -222,9 +222,14 @@ pub fn raretes_cumulees(classeurs: &[Classeur]) -> Vec<ParRarete> {
 pub fn lire_classeur(paths: &Paths, code: &str) -> Result<Classeur> {
     let conn = ygo_db::connexion::ouvrir_lecture_seule(paths.classeur_db(code))
         .map_err(|e| AppError::Creation(format!("{code} : {e}")))?;
+    // Les raretés retirées du classeur ne comptent pas (2026-12-07).
+    let retirees = crate::raretes_retirees::condition(&conn);
     let (total, possedees) = conn
         .query_row(
-            "SELECT COUNT(*), SUM(CASE WHEN possessed = 1 THEN 1 ELSE 0 END) FROM cards",
+            &format!(
+                "SELECT COUNT(*), SUM(CASE WHEN possessed = 1 THEN 1 ELSE 0 END) FROM cards \
+                 WHERE {retirees}"
+            ),
             [],
             |l| {
                 Ok((
@@ -236,13 +241,13 @@ pub fn lire_classeur(paths: &Paths, code: &str) -> Result<Classeur> {
         .map_err(|e| AppError::Creation(format!("{code} : {e}")))?;
 
     let mut requete = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT rarity, COUNT(*),
                     SUM(CASE WHEN possessed = 1 THEN 1 ELSE 0 END)
                FROM cards
-              WHERE rarity IS NOT NULL
-              GROUP BY rarity",
-        )
+              WHERE rarity IS NOT NULL AND {retirees}
+              GROUP BY rarity"
+        ))
         .map_err(|e| AppError::Creation(format!("{code} : {e}")))?;
     let mut raretes: Vec<ParRarete> = requete
         .query_map([], |l| {

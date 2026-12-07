@@ -30,11 +30,17 @@ use crate::error::Result;
 /// Le filtre reprend celui du Python — au moins l'une des deux colonnes
 /// renseignée — et rien de plus : c'est [`planifier`] qui décide ensuite ce
 /// qui est exploitable.
+///
+/// Sauf les raretés que le classeur a retirées (2026-12-07,
+/// [`crate::raretes_retirees`]) : leurs cartes n'ont pas de case, leurs
+/// images n'ont pas à être demandées. Remise, la rareté retrouve les siennes
+/// à la prochaine ouverture du classeur.
 pub fn lignes(conn: &Connection) -> Result<Vec<LigneImage>> {
-    let mut requete = conn.prepare(
+    let mut requete = conn.prepare(&format!(
         "SELECT card_image_url, card_image_id FROM cards \
-         WHERE card_image_url IS NOT NULL OR card_image_id IS NOT NULL",
-    )?;
+         WHERE (card_image_url IS NOT NULL OR card_image_id IS NOT NULL) AND {}",
+        crate::raretes_retirees::condition(conn)
+    ))?;
     let lignes = requete
         .query_map([], |l| {
             Ok(LigneImage {

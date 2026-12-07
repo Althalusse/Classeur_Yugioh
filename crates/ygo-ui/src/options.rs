@@ -173,6 +173,15 @@ pub struct EcranOptions {
     /// Les priorités, éditées puis enregistrées d'un bloc.
     priorites: Vec<(String, i64)>,
     priorites_modifiees: bool,
+    /// Les raretés retirées de tous les classeurs (2026-12-07).
+    retirees: Vec<String>,
+    /// Ce qu'on peut retirer partout : les raretés des classeurs et celles
+    /// des priorités, lues à l'ouverture.
+    retirables: Vec<String>,
+    /// La rareté choisie pour être retirée partout.
+    a_retirer: String,
+    /// Ce que le dernier retrait — ou la dernière remise — a fait.
+    retrait_fait: Option<String>,
 
     /// Ce que les changements de cette session impliquent.
     consequences: Consequences,
@@ -254,6 +263,13 @@ impl EcranOptions {
 
         // `paths` part dans la structure : l'état de la base se lit avant.
         let paths_pour_base = paths.clone();
+        // Les raretés venues de Yugipedia (`Grand Master Rare`) ne sont pas
+        // toutes dans les priorités : celles des classeurs s'y ajoutent.
+        let retirables = {
+            let mut noms = ygo_app::raretes_retirees::presentes(&paths);
+            noms.extend(priorites.iter().map(|(nom, _)| nom.clone()));
+            ygo_core::config::normaliser_raretes_retirees(noms.iter().map(String::as_str))
+        };
 
         Self {
             langue: config.langue(),
@@ -269,6 +285,10 @@ impl EcranOptions {
             font_scale: config.font_scale(),
             priorites,
             priorites_modifiees: false,
+            retirees: config.raretes_retirees(),
+            retirables,
+            a_retirer: String::new(),
+            retrait_fait: None,
             config,
             paths,
             consequences: Consequences::default(),
@@ -1192,6 +1212,111 @@ impl EcranOptions {
                 }
             });
         });
+        ui.add_space(8.0);
+        self.raretes_retirees(ui);
+    }
+
+    /// Les raretés retirées de tous les classeurs — 2026-12-07 (« retirer une
+    /// rareté d'un classeur, ou totalement celle-ci, comme les Grand Master
+    /// Rare »). Pour un seul classeur, c'est le clic droit sur une carte.
+    fn raretes_retirees(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Raretés retirées de tous les classeurs", |ui| {
+            ui.small(
+                "Une rareté retirée n'a plus de case dans les classeurs, sauf les cartes que \
+                 vous possédez. Elle ne compte plus dans leurs totaux, leurs statistiques ni \
+                 leurs listes d'envies, et un classeur créé ensuite la retire aussi. Pour un \
+                 seul classeur : clic droit sur l'une de ses cartes.",
+            );
+            ui.add_space(6.0);
+
+            let mut demande: Option<(String, bool)> = None;
+            if self.retirees.is_empty() {
+                ui.label(egui::RichText::new("Aucune.").weak());
+            }
+            for nom in &self.retirees {
+                ui.horizontal(|ui| {
+                    ui.add_sized([260.0, 20.0], egui::Label::new(nom.as_str()).truncate());
+                    if ui
+                        .small_button("Remettre partout")
+                        .on_hover_text("Ses cartes reprennent leur case dans tous les classeurs")
+                        .clicked()
+                    {
+                        demande = Some((nom.clone(), false));
+                    }
+                });
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let retirees = &self.retirees;
+                egui::ComboBox::from_id_salt("rarete-a-retirer")
+                    .width(260.0)
+                    .selected_text(if self.a_retirer.is_empty() {
+                        "Choisir une rareté…".to_owned()
+                    } else {
+                        self.a_retirer.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        for nom in self
+                            .retirables
+                            .iter()
+                            .filter(|n| !retirees.iter().any(|r| r.eq_ignore_ascii_case(n)))
+                        {
+                            ui.selectable_value(&mut self.a_retirer, nom.clone(), nom.as_str());
+                        }
+                    });
+                if ui
+                    .add_enabled(
+                        !self.a_retirer.is_empty(),
+                        egui::Button::new("Retirer de tous les classeurs"),
+                    )
+                    .clicked()
+                {
+                    demande = Some((std::mem::take(&mut self.a_retirer), true));
+                }
+            });
+            if let Some(fait) = &self.retrait_fait {
+                ui.add_space(4.0);
+                ui.small(fait.as_str());
+            }
+
+            if let Some((nom, retrait)) = demande {
+                self.retirer_partout(&nom, retrait);
+            }
+        });
+    }
+
+    /// Retire une rareté de tous les classeurs — ou l'y remet —, et le dit.
+    fn retirer_partout(&mut self, nom: &str, retrait: bool) {
+        let resultat = if retrait {
+            ygo_app::raretes_retirees::retirer_partout(&self.paths, nom, None)
+        } else {
+            ygo_app::raretes_retirees::remettre_partout(&self.paths, nom, None)
+        };
+        // La liste vient d'être écrite par une autre lecture du fichier :
+        // sans ce rechargement, le prochain réglage de cet écran réécrirait
+        // `app_config.json` depuis un état d'avant.
+        self.config.recharger();
+        self.retirees = self.config.raretes_retirees();
+        match resultat {
+            Ok(fait) => {
+                let geste = if retrait {
+                    "retirée de"
+                } else {
+                    "remise dans"
+                };
+                let mut texte = format!("« {nom} » {geste} {} classeur(s).", fait.classeurs);
+                if !fait.echecs.is_empty() {
+                    texte.push_str(&format!(" Non écrit : {}.", fait.echecs.join(" ; ")));
+                }
+                self.retrait_fait = Some(texte);
+                self.consequences.relire_classeur = true;
+                self.consequences.relire_accueil = true;
+            }
+            Err(e) => {
+                self.erreur = Some(format!("raretés retirées : {e}"));
+            }
+        }
     }
 }
 
