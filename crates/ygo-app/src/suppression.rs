@@ -593,6 +593,21 @@ mod tests {
         assert!(!paths.dossier_classeur("RA02").exists());
     }
 
+    /// Un code qui sortirait de `classeur_creer/` n'y désigne rien : ni l'un
+    /// ni l'autre mode n'efface `bdd/` ou tous les classeurs.
+    #[test]
+    fn un_code_malforme_ne_supprime_rien() {
+        let (_tmp, paths) = installation();
+        classeur(&paths, "RA05", &[1]);
+        for code in ["..", "", "  ", "...", "RA05/.."] {
+            for mode in [Mode::Corbeille, Mode::Definitif] {
+                assert!(supprimer(&paths, code, mode, "2026-12-22_120000").is_err());
+            }
+        }
+        assert!(paths.classeur_db("RA05").is_file());
+        assert!(contenu_corbeille(&paths).is_empty());
+    }
+
     /// Un classeur absent se refuse des deux côtés, et de la même façon : une
     /// erreur qui le nomme, jamais un succès silencieux.
     #[test]

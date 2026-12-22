@@ -62,6 +62,24 @@
 //! Le lecteur les repère par leur nom, comme les autres : un fichier qui les
 //! porte rend des lignes dotées d'un [`Complement`], un fichier Scanflip des
 //! lignes qui n'en ont pas.
+//!
+//! # Les formules sont neutralisées — 2026-11-23
+//!
+//! L'export sert aussi de sauvegarde à ouvrir dans Excel, et ses cellules
+//! portent des textes venus des sources (noms de cartes, raretés,
+//! fichiers Yugipedia) que l'application ne maîtrise pas. Une cellule qui
+//! commence par `=`, `+`, `-`, `@`, une tabulation ou un retour chariot,
+//! un tableur la prend pour une formule : un nom vandalisé sur Yugipedia
+//! (`=HYPERLINK(…)`) s'exécuterait à l'ouverture du fichier.
+//!
+//! [`proteger`] place donc une apostrophe devant ces cellules — la
+//! convention des tableurs pour « ceci est du texte » —, et [`deproteger`]
+//! la retire à la lecture : l'aller-retour export → import reste exact.
+//! Une cellule qui commence déjà par une apostrophe en reçoit une seconde,
+//! sans quoi la relecture lui retirerait la sienne. Un nombre négatif
+//! (`ID image` : `-1589717855`) n'est pas une formule et reste tel quel.
+//! Sur la collection réelle, aucune cellule n'est concernée : le fichier
+//! produit est identique à celui d'avant.
 
 use std::path::Path;
 
@@ -306,6 +324,64 @@ fn edition_et_qualite(champs: &[String; 3]) -> (Option<Edition>, String) {
     (None, String::new())
 }
 
+/// Les premiers caractères qui font d'une cellule une formule de tableur.
+const DEBUTS_DE_FORMULE: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+
+/// `-42`, `-3.5` : un nombre, que le tableur affiche sans rien calculer.
+/// `-inf` ou `-2+3`, eux, sont des formules.
+fn est_un_nombre_negatif(cellule: &str) -> bool {
+    cellule
+        .strip_prefix('-')
+        .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// Une cellule qu'un tableur ne pourra pas prendre pour une formule.
+///
+/// ```
+/// use ygo_app::scanflip::proteger;
+/// assert_eq!(proteger("=HYPERLINK(\"x\")"), "'=HYPERLINK(\"x\")");
+/// assert_eq!(proteger("@SOMME(A1)"), "'@SOMME(A1)");
+/// assert_eq!(proteger("-2+3"), "'-2+3");
+/// assert_eq!(proteger("-inf"), "'-inf");
+/// assert_eq!(proteger("'déjà cité"), "''déjà cité");
+/// assert_eq!(proteger("-1589717855"), "-1589717855");
+/// assert_eq!(proteger("Dragon Blanc aux Yeux Bleus"), "Dragon Blanc aux Yeux Bleus");
+/// ```
+#[must_use]
+pub fn proteger(cellule: &str) -> String {
+    let a_proteger = match cellule.chars().next() {
+        // Un nombre négatif s'affiche comme un nombre, il ne calcule rien.
+        Some('-') => !est_un_nombre_negatif(cellule),
+        Some(c) => c == '\'' || DEBUTS_DE_FORMULE.contains(&c),
+        None => false,
+    };
+    if a_proteger {
+        format!("'{cellule}")
+    } else {
+        cellule.to_owned()
+    }
+}
+
+/// L'inverse de [`proteger`] : retire l'apostrophe qu'il a posée, et elle
+/// seule.
+///
+/// ```
+/// use ygo_app::scanflip::deproteger;
+/// assert_eq!(deproteger("'=HYPERLINK(\"x\")"), "=HYPERLINK(\"x\")");
+/// assert_eq!(deproteger("''déjà cité"), "'déjà cité");
+/// assert_eq!(deproteger("'Twas"), "'Twas");
+/// assert_eq!(deproteger("Dragon"), "Dragon");
+/// ```
+#[must_use]
+pub fn deproteger(cellule: &str) -> &str {
+    match cellule.strip_prefix('\'') {
+        Some(reste) if reste.starts_with(|c: char| c == '\'' || DEBUTS_DE_FORMULE.contains(&c)) => {
+            reste
+        }
+        _ => cellule,
+    }
+}
+
 /// Lit un fichier au format Scanflip.
 ///
 /// Le BOM est retiré par `csv` lui-même dès lors que l'en-tête est lu comme
@@ -480,13 +556,13 @@ pub fn lire_octets(octets: &[u8]) -> Result<Lecture> {
                 continue;
             }
         };
+        // Chaque cellule perd l'apostrophe que l'export a pu lui poser
+        // (cf. « Les formules sont neutralisées »).
         let champ = |n: Option<usize>| {
-            n.and_then(|i| enregistrement.get(i))
-                .unwrap_or("")
-                .trim()
-                .to_owned()
+            deproteger(n.and_then(|i| enregistrement.get(i)).unwrap_or("").trim()).to_owned()
         };
-        let obligatoire = |n: usize| enregistrement.get(n).unwrap_or("").trim().to_owned();
+        let obligatoire =
+            |n: usize| deproteger(enregistrement.get(n).unwrap_or("").trim()).to_owned();
 
         let editions = colonnes.editions.map(champ);
         let (edition, qualite) = edition_et_qualite(&editions);
@@ -497,7 +573,7 @@ pub fn lire_octets(octets: &[u8]) -> Result<Lecture> {
         let quantite = match colonnes.quantite {
             None => 1,
             Some(i) => {
-                let brut = enregistrement.get(i).unwrap_or("").trim().to_owned();
+                let brut = deproteger(enregistrement.get(i).unwrap_or("").trim()).to_owned();
                 match quantite(&brut) {
                     Some(q) => q,
                     None => {
@@ -648,6 +724,7 @@ pub fn ecrire_octets(lignes: &[Sortie]) -> Result<Vec<u8>> {
         if application {
             cellules.extend(ligne.complement.clone().unwrap_or_default().cellules());
         }
+        let cellules: Vec<String> = cellules.iter().map(|c| proteger(c)).collect();
         sortie
             .write_record(&cellules)
             .map_err(|e| AppError::Creation(e.to_string()))?;
@@ -1111,6 +1188,71 @@ mod tests {
             ("Overframe", true),
         ] {
             assert_eq!(vrai(texte), attendu, "« {texte} »");
+        }
+    }
+
+    /// Une cellule qu'un tableur exécuterait part avec une apostrophe, et
+    /// revient à l'identique.
+    #[test]
+    fn les_formules_sont_neutralisees_et_reviennent_intactes() {
+        let piege = "=HYPERLINK(\"https://exemple.invalid\",\"Cliquez\")";
+        let mut sortie = sortie_application(Some(Complement {
+            rarete: "+Secret Rare".into(),
+            nom_anglais: "@Ignister".into(),
+            illustration: "-2+3.png".into(),
+            id_image: Some(-1_589_717_855),
+            overframe: false,
+        }));
+        sortie.nom = piege.into();
+        let normale = sortie_application(None);
+        let octets = ecrire_octets(&[sortie.clone(), normale.clone()]).unwrap();
+        let texte = String::from_utf8(octets[3..].to_vec()).unwrap();
+
+        // Aucune cellule écrite ne commence par un début de formule.
+        let mut lecteur = csv::ReaderBuilder::new().from_reader(texte.as_bytes());
+        for enregistrement in lecteur.records() {
+            for cellule in enregistrement.unwrap().iter() {
+                let premier = cellule.chars().next();
+                assert!(
+                    !matches!(premier, Some('=' | '+' | '@' | '\t' | '\r'))
+                        && (premier != Some('-') || est_un_nombre_negatif(cellule)),
+                    "cellule non neutralisée : {cellule:?}"
+                );
+            }
+        }
+        assert!(texte.contains("'=HYPERLINK("), "{texte}");
+        assert!(
+            texte.contains(",-1589717855,"),
+            "un nombre négatif reste un nombre"
+        );
+
+        let relu = lire_octets(&octets).unwrap();
+        assert!(relu.illisibles.is_empty());
+        assert_eq!(relu.lignes[0].nom, piege);
+        assert_eq!(relu.lignes[0].complement, sortie.complement);
+        assert_eq!(relu.lignes[1].nom, normale.nom);
+    }
+
+    /// Une collection sans cellule piégée s'écrit au caractère près comme
+    /// avant la neutralisation.
+    #[test]
+    fn une_collection_ordinaire_ne_change_pas() {
+        let lecture = lire_octets(REEL).unwrap();
+        for ligne in &lecture.lignes {
+            for texte in [&ligne.nom, &ligne.rarete, &ligne.code, &ligne.extension] {
+                assert_eq!(&proteger(texte), texte);
+            }
+        }
+    }
+
+    /// Une apostrophe d'origine survit à l'aller-retour, protégée ou non.
+    #[test]
+    fn une_apostrophe_d_origine_survit() {
+        for nom in ["'=x", "''", "'Twas", "L'Œil de Wdjat"] {
+            let mut s = sortie_application(None);
+            s.nom = nom.into();
+            let relu = lire_octets(&ecrire_octets(&[s]).unwrap()).unwrap();
+            assert_eq!(relu.lignes[0].nom, nom);
         }
     }
 }

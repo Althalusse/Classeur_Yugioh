@@ -45,7 +45,7 @@ use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use ygo_core::paths::Paths;
+use ygo_core::paths::{code_de_classeur, Paths};
 use ygo_sources::ClientHttp;
 
 use crate::error::{AppError, Result};
@@ -133,8 +133,10 @@ pub fn retenir(
 ) -> Vec<SetHorsBase> {
     let mut retenus: HashMap<String, SetHorsBase> = HashMap::new();
     for entree in catalogue {
-        let code = entree.set_code.trim().to_uppercase();
-        if code.is_empty() || code.contains('-') || codes_base.contains(&code) {
+        let Some(code) = code_de_classeur(&entree.set_code) else {
+            continue;
+        };
+        if code.contains('-') || codes_base.contains(&code) {
             continue;
         }
         let Some(date) = entree.tcg_date.as_deref().map(str::trim) else {
@@ -348,7 +350,8 @@ mod tests {
 
     /// Les absents d'avant le gel sont des promotionnelles que la base range
     /// ailleurs ; un set sans date, sans carte ou sans nom n'est pas
-    /// créable. Le jour du gel lui-même compte.
+    /// créable, ni un code qui ne peut pas nommer un dossier (`..`). Le jour
+    /// du gel lui-même compte.
     #[test]
     fn les_sets_anciens_vides_ou_sans_date_sont_ecartes() {
         let catalogue = vec![
@@ -357,6 +360,8 @@ mod tests {
             entree("VIDE", "Empty", 0.into(), Some("2026-06-01")),
             entree("SANS", "", 10.into(), Some("2026-06-01")),
             entree("MAUV", "Bad date", 10.into(), Some("2026/06/01")),
+            entree("..", "Not a code", 10.into(), Some("2026-06-01")),
+            entree("RD/KP01", "Rush Duel", 10.into(), Some("2026-06-01")),
             entree("GEL1", "Freeze day", 5.into(), Some("2026-04-07")),
             entree("FUTR", "Announced", 60.into(), Some("2027-01-15")),
         ];

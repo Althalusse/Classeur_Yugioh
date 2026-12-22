@@ -33,6 +33,15 @@
 //! `app_config.json`), d'où chaque classeur neuf la reçoit à sa création
 //! ([`semer`]).
 //!
+//! # Un seul classeur : ouvert, ou depuis l'accueil
+//!
+//! Ouvert, son écran l'écrit par sa propre connexion ([`retirer`],
+//! [`remettre`]). Depuis l'accueil, où il est fermé, le clic droit sur sa
+//! tuile passe par son code (2026-12-22 : « uniquement sur le display que
+//! j'ai choisi ») : [`choix_du_classeur`] dit ce qu'il peut retirer et
+//! remettre, [`retirer_du_classeur`] et [`remettre_au_classeur`] le font.
+//! Ni les autres classeurs ni les Options ne bougent.
+//!
 //! # Un seul endroit l'écrit
 //!
 //! [`condition`] : la clause SQL d'une ligne montrée. `classeur::charger` et
@@ -52,7 +61,7 @@ use rusqlite::Connection;
 use ygo_core::config::{normaliser_raretes_retirees, Config};
 use ygo_core::paths::Paths;
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 
 /// La clé de `meta` qui porte la liste d'un classeur — la même que dans
 /// `app_config.json`.
@@ -137,6 +146,36 @@ pub fn remettre(conn: &Connection, rarete: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Retire une rareté d'**un seul** classeur, fermé, par son code. Rend
+/// `true` si sa liste a changé.
+///
+/// # Errors
+///
+/// Si le classeur n'existe pas, ou n'a pas pu être écrit.
+pub fn retirer_du_classeur(paths: &Paths, code: &str, rarete: &str) -> Result<bool> {
+    retirer(&ouvrir_existant(paths, code)?, rarete)
+}
+
+/// Remet une rareté dans **un seul** classeur, fermé, par son code. Rend
+/// `true` si elle en était retirée.
+///
+/// # Errors
+///
+/// Comme [`retirer_du_classeur`].
+pub fn remettre_au_classeur(paths: &Paths, code: &str, rarete: &str) -> Result<bool> {
+    remettre(&ouvrir_existant(paths, code)?, rarete)
+}
+
+/// Un classeur, en écriture. Absent, c'est une erreur :
+/// `connexion::ouvrir` créerait un classeur vide à sa place.
+fn ouvrir_existant(paths: &Paths, code: &str) -> Result<Connection> {
+    let chemin = paths.classeur_db(code);
+    if !chemin.is_file() {
+        return Err(AppError::Creation("classeur introuvable".to_owned()));
+    }
+    Ok(ygo_db::connexion::ouvrir(chemin)?)
+}
+
 /// Les formes comparées d'une liste : chaque libellé et son jumeau
 /// régional, en minuscules ASCII — celles que rend `LOWER()` en SQLite.
 fn formes(noms: &[String]) -> BTreeSet<String> {
@@ -200,7 +239,8 @@ pub fn condition(conn: &Connection) -> String {
     clause_visible(&du_classeur(conn))
 }
 
-/// Une rareté retirée d'un classeur, et ce que cela fait à ses lignes.
+/// Une rareté retirée d'un classeur, et ce que cela fait à ses lignes — ou,
+/// dans [`Choix::a_retirer`], ce que son retrait leur ferait.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retiree {
     /// Le libellé, tel que la liste l'écrit.
@@ -220,23 +260,86 @@ pub struct Retiree {
 ///
 /// Si la table `cards` est illisible.
 pub fn bilan(conn: &Connection, globales: &[String]) -> Result<Vec<Retiree>> {
-    let mut sortie = Vec::new();
-    for nom in du_classeur(conn) {
-        let sql = format!(
-            "SELECT COALESCE(SUM(NOT {POSSEDEE}), 0), COALESCE(SUM({POSSEDEE}), 0) \
-             FROM cards WHERE LOWER(TRIM(COALESCE(rarity, ''))) IN ({})",
-            liste_sql(&formes(std::slice::from_ref(&nom)))
-        );
-        let (masquees, gardees): (i64, i64) =
-            conn.query_row(&sql, [], |l| Ok((l.get(0)?, l.get(1)?)))?;
-        sortie.push(Retiree {
-            partout: globales.iter().any(|g| g.eq_ignore_ascii_case(&nom)),
-            nom,
-            masquees: usize::try_from(masquees).unwrap_or(0),
-            gardees: usize::try_from(gardees).unwrap_or(0),
-        });
-    }
-    Ok(sortie)
+    du_classeur(conn)
+        .into_iter()
+        .map(|nom| peser(conn, nom, globales))
+        .collect()
+}
+
+/// Les lignes d'une rareté : celles que son retrait masque, celles qu'il
+/// laisse.
+fn peser(conn: &Connection, nom: String, globales: &[String]) -> Result<Retiree> {
+    let sql = format!(
+        "SELECT COALESCE(SUM(NOT {POSSEDEE}), 0), COALESCE(SUM({POSSEDEE}), 0) \
+         FROM cards WHERE LOWER(TRIM(COALESCE(rarity, ''))) IN ({})",
+        liste_sql(&formes(std::slice::from_ref(&nom)))
+    );
+    let (masquees, gardees): (i64, i64) =
+        conn.query_row(&sql, [], |l| Ok((l.get(0)?, l.get(1)?)))?;
+    Ok(Retiree {
+        partout: globales.iter().any(|g| g.eq_ignore_ascii_case(&nom)),
+        nom,
+        masquees: usize::try_from(masquees).unwrap_or(0),
+        gardees: usize::try_from(gardees).unwrap_or(0),
+    })
+}
+
+/// Ce qu'un classeur peut retirer, et ce qu'il peut remettre — le menu de sa
+/// tuile, à l'accueil (2026-12-22).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choix {
+    /// Les raretés qu'il montre, dans l'ordre des statistiques.
+    pub a_retirer: Vec<Retiree>,
+    /// Les raretés retirées qui touchent une de ses lignes. Retirée de tous
+    /// les classeurs, la Grand Master Rare n'a rien à dire à un set qui n'en
+    /// a pas.
+    pub a_remettre: Vec<Retiree>,
+}
+
+/// Le [`Choix`] d'un classeur. `globales` : la liste des Options.
+///
+/// Une rareté retirée dont il reste des possédées se remet, elle ne se
+/// retire pas une seconde fois.
+///
+/// # Errors
+///
+/// Si la table `cards` est illisible.
+pub fn choix(conn: &Connection, globales: &[String]) -> Result<Choix> {
+    let deja = formes(&du_classeur(conn));
+    let mut a_retirer = libelles(conn)?
+        .into_iter()
+        .filter(|nom| !deja.contains(&nom.to_ascii_lowercase()))
+        .map(|nom| peser(conn, nom, globales))
+        .collect::<Result<Vec<_>>>()?;
+    a_retirer.sort_by_key(|r| crate::statistiques::rang_rarete(&r.nom));
+    let mut a_remettre = bilan(conn, globales)?;
+    a_remettre.retain(|r| r.masquees + r.gardees > 0);
+    Ok(Choix {
+        a_retirer,
+        a_remettre,
+    })
+}
+
+/// Le [`Choix`] d'un classeur fermé, par son code. Un classeur illisible n'a
+/// rien à proposer.
+#[must_use]
+pub fn choix_du_classeur(paths: &Paths, code: &str) -> Choix {
+    let globales = Config::charger(paths.app_config()).raretes_retirees();
+    ygo_db::connexion::ouvrir_lecture_seule(paths.classeur_db(code))
+        .ok()
+        .and_then(|conn| choix(&conn, &globales).ok())
+        .unwrap_or_default()
+}
+
+/// Les raretés d'un classeur, sans doublon (casse ignorée) et triées.
+fn libelles(conn: &Connection) -> Result<Vec<String>> {
+    let mut requete = conn.prepare(
+        "SELECT DISTINCT TRIM(rarity) FROM cards WHERE COALESCE(TRIM(rarity), '') <> ''",
+    )?;
+    let noms = requete
+        .query_map([], |l| l.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(normaliser_raretes_retirees(noms.iter().map(String::as_str)))
 }
 
 /// Ce qu'un retrait — ou une remise — dans tous les classeurs a fait.
@@ -353,15 +456,7 @@ pub fn presentes(paths: &Paths) -> Vec<String> {
         let Ok(conn) = ygo_db::connexion::ouvrir_lecture_seule(paths.classeur_db(&code)) else {
             continue;
         };
-        let Ok(mut requete) = conn.prepare(
-            "SELECT DISTINCT TRIM(rarity) FROM cards WHERE COALESCE(TRIM(rarity), '') <> ''",
-        ) else {
-            continue;
-        };
-        let Ok(lignes) = requete.query_map([], |l| l.get::<_, String>(0)) else {
-            continue;
-        };
-        noms.extend(lignes.flatten());
+        noms.extend(libelles(&conn).unwrap_or_default());
     }
     normaliser_raretes_retirees(noms.iter().map(String::as_str))
 }
@@ -390,6 +485,25 @@ mod tests {
             .unwrap();
         }
         conn
+    }
+
+    /// Une installation : un classeur d'une Grand Master Rare par code.
+    fn installation(codes: &[&str]) -> (tempfile::TempDir, Paths) {
+        let dossier = tempfile::tempdir().unwrap();
+        let paths = Paths::depuis_racine(dossier.path());
+        for code in codes {
+            let chemin = paths.classeur_db(code);
+            std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+            let conn = Connection::open(&chemin).unwrap();
+            ygo_db::schema::creer_tout(&conn, ygo_db::schema::DDL_CLASSEUR).unwrap();
+            conn.execute(
+                "INSERT INTO cards (set_code, rarity, card_image_id) \
+                 VALUES ('X-JP001', 'Grand Master Rare', 1)",
+                (),
+            )
+            .unwrap();
+        }
+        (dossier, paths)
     }
 
     fn montrees(conn: &Connection) -> Vec<String> {
@@ -482,24 +596,78 @@ mod tests {
         assert_eq!(du_classeur(&conn), ["Rare"]);
     }
 
+    /// Le menu d'une tuile : les raretés du classeur, dans l'ordre des
+    /// statistiques et avec leurs comptes, puis celles à remettre.
+    #[test]
+    fn le_choix_separe_ce_qui_se_retire_et_ce_qui_se_remet() {
+        fn lignes(raretes: &[Retiree]) -> Vec<(&str, usize, usize)> {
+            raretes
+                .iter()
+                .map(|r| (r.nom.as_str(), r.masquees, r.gardees))
+                .collect()
+        }
+        let conn = classeur(&[
+            ("Grand Master Rare", 0),
+            ("Ultra Rare", 0),
+            ("ultra rare ", 0),
+            ("Common", 0),
+            ("Grand Master Rare", 1),
+            ("", 0),
+        ]);
+        let avant = choix(&conn, &[]).unwrap();
+        assert_eq!(
+            lignes(&avant.a_retirer),
+            [
+                ("Common", 1, 0),
+                ("Ultra Rare", 2, 0),
+                ("Grand Master Rare", 1, 1)
+            ]
+        );
+        assert!(avant.a_remettre.is_empty());
+
+        retirer(&conn, "Grand Master Rare").unwrap();
+        // Retirée partout, mais absente de ce classeur : rien à remettre.
+        retirer(&conn, "Starlight Rare").unwrap();
+        let apres = choix(&conn, &["Starlight Rare".to_owned()]).unwrap();
+        assert_eq!(
+            lignes(&apres.a_retirer),
+            [("Common", 1, 0), ("Ultra Rare", 2, 0)],
+            "la possédée gardée ne la fait pas reproposer au retrait"
+        );
+        assert_eq!(lignes(&apres.a_remettre), [("Grand Master Rare", 1, 1)]);
+    }
+
+    /// « Uniquement sur le display que j'ai choisi » : ni l'autre classeur ni
+    /// les Options ne bougent.
+    #[test]
+    fn un_seul_classeur_par_son_code() {
+        let (_dossier, paths) = installation(&["LOCH-JP", "LOCR-JP"]);
+        let liste = |code: &str| du_classeur(&Connection::open(paths.classeur_db(code)).unwrap());
+
+        assert!(retirer_du_classeur(&paths, "LOCH-JP", "Grand Master Rare").unwrap());
+        assert!(!retirer_du_classeur(&paths, "LOCH-JP", "Grand Master Rare").unwrap());
+        assert_eq!(liste("LOCH-JP"), ["Grand Master Rare"]);
+        assert!(liste("LOCR-JP").is_empty());
+        assert!(Config::charger(paths.app_config())
+            .raretes_retirees()
+            .is_empty());
+        assert_eq!(choix_du_classeur(&paths, "LOCH-JP").a_remettre.len(), 1);
+        assert_eq!(choix_du_classeur(&paths, "LOCR-JP").a_retirer.len(), 1);
+
+        assert!(remettre_au_classeur(&paths, "LOCH-JP", "Grand Master Rare").unwrap());
+        assert!(liste("LOCH-JP").is_empty());
+
+        // Un classeur qui n'existe plus ne renaît pas vide.
+        assert!(retirer_du_classeur(&paths, "MAMO", "Grand Master Rare").is_err());
+        assert!(!paths.dossier_classeur("MAMO").exists());
+        assert_eq!(choix_du_classeur(&paths, "MAMO"), Choix::default());
+    }
+
     /// « De tous les classeurs » : chaque classeur, les Options, et le
     /// classeur créé ensuite ; puis tout se remet.
     #[test]
     fn partout_puis_un_classeur_neuf() {
-        let dossier = tempfile::tempdir().unwrap();
-        let paths = Paths::depuis_racine(dossier.path());
-        for code in ["LOCH-JP", "LOCR-JP"] {
-            let chemin = paths.classeur_db(code);
-            std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
-            let conn = Connection::open(&chemin).unwrap();
-            ygo_db::schema::creer_tout(&conn, ygo_db::schema::DDL_CLASSEUR).unwrap();
-            conn.execute(
-                "INSERT INTO cards (set_code, rarity, card_image_id) \
-                 VALUES ('X-JP001', 'Grand Master Rare', 1)",
-                (),
-            )
-            .unwrap();
-        }
+        let (_dossier, paths) = installation(&["LOCH-JP", "LOCR-JP"]);
         // LOCH-JP est ouvert : il passe par sa connexion.
         let ouvert = Connection::open(paths.classeur_db("LOCH-JP")).unwrap();
         let fait =

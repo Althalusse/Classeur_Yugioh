@@ -53,7 +53,7 @@
 //! création part par YGOPRODeck. Un code que la base porte reste le sien.
 
 use rusqlite::Connection;
-use ygo_core::paths::Paths;
+use ygo_core::paths::{code_de_classeur, Paths};
 
 use crate::error::Result;
 
@@ -118,6 +118,8 @@ pub fn lister(paths: &Paths, francais: bool) -> Result<Vec<SetDisponible>> {
     let mut sets = lire_sets(&conn, francais)?;
     ajouter_hors_base(&mut sets, crate::sets_hors_base::lire(paths));
     ajouter_yugipedia(&mut sets, crate::sets_yugipedia::lire(paths));
+    // Un code qui ne peut pas nommer un classeur serait refusé à la création.
+    sets.retain(|s| code_de_classeur(&s.code).is_some());
     for set in &mut sets {
         set.deja_cree = deja.contains(&set.code);
     }
@@ -691,7 +693,7 @@ mod tests {
     /// Le repli du 2026-11-01 : un set que la base n'a pas — `MAMO` — est
     /// proposé, marqué `via_api`, et compté comme déjà créé si son dossier
     /// existe. Un code que la base porte n'est jamais doublé, même si le
-    /// fichier le cite.
+    /// fichier le cite ; un code malformé n'est pas proposé.
     #[test]
     fn les_sets_hors_base_sont_proposes_sans_doubler_la_base() {
         let (_tmp, paths) = installation();
@@ -706,6 +708,7 @@ mod tests {
             &[
                 hors_base("MAMO", "Magnificent Monsters"),
                 hors_base("RA02", "Faux"),
+                hors_base("..", "Malformé"),
             ],
         )
         .unwrap();
@@ -722,7 +725,10 @@ mod tests {
         let ra02: Vec<&SetDisponible> = sets.iter().filter(|s| s.code == "RA02").collect();
         assert_eq!(ra02.len(), 1);
         assert!(!ra02[0].via_api, "la base garde son set");
-        assert!(sets.iter().filter(|s| s.code != "MAMO").all(|s| !s.via_api));
+        assert!(
+            sets.iter().filter(|s| s.code != "MAMO").all(|s| !s.via_api),
+            "ni RA02, ni « .. »"
+        );
     }
 
     /// Un set OCG retenu d'après Yugipedia est proposé, marqué

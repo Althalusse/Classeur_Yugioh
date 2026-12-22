@@ -47,7 +47,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use ygo_core::config::a_suffixe_ocg;
-use ygo_core::paths::Paths;
+use ygo_core::paths::{code_de_classeur, Paths};
 use ygo_core::tri::cle_numero;
 
 use crate::error::{AppError, Result};
@@ -1059,6 +1059,10 @@ impl std::fmt::Debug for Greffons<'_> {
 /// absente, vide, ou fichiers WAL orphelins après une suppression partielle —
 /// ne doit en revanche pas bloquer : il est purgé, puis recréé. C'est ce qui
 /// permet de retélécharger un classeur juste après l'avoir supprimé.
+///
+/// Le code désigne donc un dossier qu'on efface. Un code qui n'en est pas un
+/// ([`code_de_classeur`]) est refusé avant de toucher au disque : `..`, venu
+/// d'une source en ligne ou d'un CSV importé, effaçait tout `bdd/`.
 pub async fn creer(
     paths: &Paths,
     client: &ygo_sources::ClientHttp,
@@ -1066,7 +1070,11 @@ pub async fn creer(
     avec_artworks: bool,
     greffons: &Greffons<'_>,
 ) -> Result<Issue> {
-    let code = code_set.trim().to_uppercase();
+    let Some(code) = code_de_classeur(code_set) else {
+        return Err(AppError::Creation(format!(
+            "code de set refusé : « {code_set} »"
+        )));
+    };
     let dossier = paths.dossier_classeur(&code);
     let chemin_db = paths.classeur_db(&code);
 
@@ -2523,6 +2531,39 @@ mod tests {
             paths.classeur_db("RA05").is_file(),
             "le dossier porte le code en majuscules, espaces ôtés"
         );
+    }
+
+    /// Un code qui n'en est pas un ne désigne pas de dossier à purger :
+    /// `..` effaçait tout `bdd/`, un code vide tout `classeur_creer/` (audit
+    /// du 2026-11-23). Il peut venir d'un CSV comme d'une source en ligne.
+    #[test]
+    fn un_code_malforme_est_refuse_sans_rien_effacer() {
+        for code in [
+            "..",
+            ".",
+            "",
+            "   ",
+            "...",
+            "../classeur_creer",
+            "RA05/..",
+            "RD/KP01",
+        ] {
+            let (_d, paths) = installation(2, 2);
+            creer_local(&paths, "RA05", &Greffons::default()).unwrap();
+            let refus = creer_local(&paths, code, &Greffons::default());
+            assert!(paths.cardinfo_db().is_file(), "« {code} » a effacé bdd/");
+            assert!(
+                paths.classeur_db("RA05").is_file(),
+                "« {code} » a effacé les classeurs"
+            );
+            assert!(
+                refus
+                    .unwrap_err()
+                    .to_string()
+                    .contains("code de set refusé"),
+                "« {code} »"
+            );
+        }
     }
 
     #[test]

@@ -120,7 +120,13 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
-            .with_title("Yu-Gi-Oh! Collection Manager"),
+            .with_title("Yu-Gi-Oh! Collection Manager")
+            // Icône de la fenêtre et de la barre des tâches (64 × 64, RGBA brut).
+            .with_icon(std::sync::Arc::new(egui::IconData {
+                rgba: include_bytes!("../assets/icon_64.rgba").to_vec(),
+                width: 64,
+                height: 64,
+            })),
         ..Default::default()
     };
     eframe::run_native(

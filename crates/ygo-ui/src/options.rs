@@ -1218,14 +1218,15 @@ impl EcranOptions {
 
     /// Les raretés retirées de tous les classeurs — 2026-12-07 (« retirer une
     /// rareté d'un classeur, ou totalement celle-ci, comme les Grand Master
-    /// Rare »). Pour un seul classeur, c'est le clic droit sur une carte.
+    /// Rare »). Pour un seul classeur, c'est le clic droit sur sa tuile, à
+    /// l'accueil, ou sur une de ses cartes.
     fn raretes_retirees(&mut self, ui: &mut egui::Ui) {
         section(ui, "Raretés retirées de tous les classeurs", |ui| {
             ui.small(
                 "Une rareté retirée n'a plus de case dans les classeurs, sauf les cartes que \
                  vous possédez. Elle ne compte plus dans leurs totaux, leurs statistiques ni \
                  leurs listes d'envies, et un classeur créé ensuite la retire aussi. Pour un \
-                 seul classeur : clic droit sur l'une de ses cartes.",
+                 seul classeur : clic droit sur lui à l'accueil, ou sur l'une de ses cartes.",
             );
             ui.add_space(6.0);
 

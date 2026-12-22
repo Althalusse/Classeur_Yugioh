@@ -31,5 +31,9 @@ workspace = true
 name = "ygo-ui"
 path = "src/main.rs"
 
+[build-dependencies]
+# Icône de l'exécutable Windows (assets/app.rc).
+embed-resource = "3"
+
 [dev-dependencies]
 tempfile.workspace = true

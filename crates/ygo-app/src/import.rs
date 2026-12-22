@@ -112,7 +112,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ygo_core::paths::Paths;
+use ygo_core::paths::{code_de_classeur, Paths};
 use ygo_core::rarity::reference;
 
 use crate::error::{AppError, Result};
@@ -321,14 +321,16 @@ impl Rapport {
 
     /// Les classeurs que le CSV nomme et que l'installation n'a pas.
     ///
-    /// Triés et dédoublonnés : c'est la liste à proposer à la création.
+    /// Triés et dédoublonnés : c'est la liste à proposer à la création. Une
+    /// extension qui n'est pas un code de set n'y entre pas, ses lignes
+    /// restent refusées.
     #[must_use]
     pub fn classeurs_absents(&self) -> Vec<String> {
         let mut v: Vec<String> = self
             .refusees
             .iter()
             .filter(|r| r.refus == Refus::ClasseurAbsent)
-            .map(|r| r.classeur.clone())
+            .filter_map(|r| code_de_classeur(&r.classeur))
             .collect();
         v.sort_unstable();
         v.dedup();
@@ -1109,8 +1111,8 @@ pub fn bases_pour(paths: &Paths, lignes: &[Ligne]) -> HashMap<String, Vec<LigneB
 pub fn classeurs_manquants(paths: &Paths, lignes: &[Ligne]) -> Vec<String> {
     let mut v: Vec<String> = lignes
         .iter()
-        .map(|l| l.extension.trim().to_uppercase())
-        .filter(|c| !c.is_empty() && !paths.classeur_db(c).is_file())
+        .filter_map(|l| code_de_classeur(&l.extension))
+        .filter(|c| !paths.classeur_db(c).is_file())
         .collect();
     v.sort_unstable();
     v.dedup();
@@ -1925,6 +1927,22 @@ mod tests {
         );
         assert_eq!(rapport.refusees.len(), 3, "trois lignes, deux classeurs");
         assert_eq!(rapport.ecritures.len(), 1, "RA02 passe quand même");
+    }
+
+    /// Une extension qui n'est pas un code de set — `..` dans un CSV venu
+    /// d'ailleurs — ne se propose pas à la création ; sa ligne est refusée
+    /// comme celle d'un classeur absent.
+    #[test]
+    fn une_extension_malformee_ne_se_propose_pas_a_la_creation() {
+        let (_tmp, paths) = installation(&[(1, "RA02-EN001", "Secret Rare", 10)]);
+        let mut piege = ligne(2, "SDLI-FR001", "C", 0);
+        piege.extension = "..".to_owned();
+        let lignes = vec![piege, ligne(3, "BLTR-FR001", "U", 0)];
+        assert_eq!(classeurs_manquants(&paths, &lignes), ["BLTR"]);
+
+        let rapport = planifier(&lignes, &bases_pour(&paths, &lignes));
+        assert_eq!(rapport.refusees.len(), 2, "rien n'est passé sous silence");
+        assert_eq!(rapport.classeurs_absents(), ["BLTR"]);
     }
 
     /// Un classeur nommé par le CSV mais absent du disque n'est pas une

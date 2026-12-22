@@ -32,6 +32,14 @@
 //! les additionne **par grille** : de quoi dimensionner l'achat des vrais
 //! classeurs. Les chiffres viennent de [`ygo_app::accueil::Classeur::feuilles`]
 //! et de [`ygo_app::accueil::texte_feuilles_par_grille`].
+//!
+//! # Retirer une rareté d'un seul classeur (2026-12-22)
+//!
+//! « Grandmaster, j'en veux plus, mais uniquement sur le display que j'ai
+//! choisi » : le clic droit sur une tuile liste les raretés de son classeur.
+//! Un clic en retire une, de lui seul ; celles déjà retirées s'y remettent.
+//! La règle est celle de [`ygo_app::raretes_retirees`] — masquée, jamais
+//! effacée, et une carte possédée garde sa case.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,6 +51,7 @@ use crate::valeur::{self, Calcul};
 use eframe::egui;
 use ygo_app::accueil::{self, Classeur, Ordre, OrigineCouverture};
 use ygo_app::cardmarket::{Valeur, Valorisation};
+use ygo_app::raretes_retirees::{self, Choix, Retiree};
 use ygo_core::config::Config;
 use ygo_core::paths::Paths;
 
@@ -102,6 +111,35 @@ struct Couverture {
     taille: (u32, u32),
 }
 
+/// Ce que le menu d'une tuile lit dans la base de son classeur.
+///
+/// Lu à l'ouverture du menu et gardé tant qu'il reste ouvert : egui rejoue
+/// le contenu d'un menu à chaque image.
+struct MenuTuile {
+    code: String,
+    etat: ygo_app::possession::Etat,
+    raretes: Choix,
+}
+
+impl MenuTuile {
+    fn lire(paths: &Paths, code: &str) -> Self {
+        Self {
+            code: code.to_owned(),
+            etat: ygo_app::possession::etat_du_classeur(paths, code),
+            raretes: raretes_retirees::choix_du_classeur(paths, code),
+        }
+    }
+}
+
+/// Ce qu'un clic dans « Retirer une rareté » demande.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Geste {
+    /// Retirer cette rareté du classeur.
+    Retirer(Retiree),
+    /// L'y remettre.
+    Remettre(Retiree),
+}
+
 /// L'écran d'accueil.
 pub struct EcranAccueil {
     racine: PathBuf,
@@ -146,6 +184,8 @@ pub struct EcranAccueil {
         ygo_app::possession::Bascule,
         ygo_app::possession::Etat,
     )>,
+    /// Le menu de tuile ouvert, s'il y en a un.
+    menu: Option<MenuTuile>,
     /// Ce que la corbeille contient, compté à la lecture.
     ///
     /// Recompté à chaque `recharger`, jamais à chaque image : c'est un
@@ -250,6 +290,7 @@ impl EcranAccueil {
             perte_acceptee: false,
             supprimer: None,
             a_basculer: None,
+            menu: None,
             corbeille: ygo_app::suppression::contenu_corbeille(&paths_corbeille).len(),
             voir_corbeille: false,
             voir_artworks: None,
@@ -882,6 +923,10 @@ impl EcranAccueil {
     }
 
     fn grille(&mut self, racine: &mut egui::Ui) {
+        // Repris ici, rendu par le menu s'il est encore ouvert : fermé, il se
+        // relit à la prochaine ouverture.
+        let mut lu = self.menu.take();
+        let mut geste: Option<(String, Geste)> = None;
         egui::CentralPanel::default().show(racine, |ui| {
             let visibles: Vec<Classeur> =
                 accueil::filtrer(&self.classeurs, &self.filtre, self.francais)
@@ -939,13 +984,12 @@ impl EcranAccueil {
                                     ui.close();
                                 }
                                 ui.separator();
-                                // Les deux bascules de masse. L'état est lu
-                                // ici, à l'ouverture du menu, et pas à chaque
-                                // image : c'est une requête par classeur.
-                                let etat = ygo_app::possession::etat_du_classeur(
-                                    &self.paths,
-                                    &classeur.code,
-                                );
+                                let menu = match lu.take() {
+                                    Some(menu) if menu.code == classeur.code => menu,
+                                    _ => MenuTuile::lire(&self.paths, &classeur.code),
+                                };
+                                // Les deux bascules de masse.
+                                let etat = menu.etat;
                                 for (bascule, actif) in [
                                     (ygo_app::possession::Bascule::ToutPosseder, etat.incomplet()),
                                     (
@@ -989,6 +1033,11 @@ impl EcranAccueil {
                                     self.voir_artworks = Some(Some(classeur.code.clone()));
                                     ui.close();
                                 }
+                                if let Some(g) = menu_des_raretes(ui, &menu.raretes) {
+                                    geste = Some((classeur.code.clone(), g));
+                                    ui.close();
+                                }
+                                self.menu = Some(menu);
                                 ui.separator();
                                 if ui.button("Supprimer…").clicked() {
                                     self.perte_acceptee = false;
@@ -1005,6 +1054,39 @@ impl EcranAccueil {
                 }
             });
         });
+        if let Some((code, geste)) = geste {
+            self.changer_rarete(&code, &geste);
+        }
+    }
+
+    /// Retire une rareté du classeur d'une tuile, ou l'y remet — de lui seul —,
+    /// le dit, et relit les compteurs : ses cartes perdent ou reprennent leur
+    /// case.
+    fn changer_rarete(&mut self, code: &str, geste: &Geste) {
+        let (resultat, fait) = match geste {
+            Geste::Retirer(r) => (
+                raretes_retirees::retirer_du_classeur(&self.paths, code, &r.nom),
+                format!(
+                    "{} retirée de ce classeur",
+                    crate::classeur::texte_de_la_retiree(r)
+                ),
+            ),
+            Geste::Remettre(r) => (
+                raretes_retirees::remettre_au_classeur(&self.paths, code, &r.nom),
+                format!("« {} » remise dans ce classeur", r.nom),
+            ),
+        };
+        self.message_csv = Some(match resultat {
+            Ok(_) => {
+                tracing::info!(classeur = code, "{fait}");
+                (format!("{code} — {fait}"), false)
+            }
+            Err(e) => {
+                tracing::warn!(classeur = code, geste = ?geste, erreur = %e, "rareté non modifiée");
+                (format!("{code} — rareté non modifiée : {e}"), true)
+            }
+        });
+        self.recharger();
     }
 
     /// Une tuile : couverture, nom, compteurs, jauge. Cliquable en entier.
@@ -1159,6 +1241,69 @@ impl EcranAccueil {
     }
 }
 
+/// « Retirer une rareté », dans le menu d'une tuile : les raretés du classeur,
+/// puis celles à y remettre. Rend ce qu'un clic demande.
+///
+/// Comme ailleurs dans ce menu, une entrée sans effet est montrée mais
+/// désactivée, avec la raison en infobulle.
+fn menu_des_raretes(ui: &mut egui::Ui, raretes: &Choix) -> Option<Geste> {
+    let mut geste = None;
+    let rien = raretes.a_retirer.is_empty() && raretes.a_remettre.is_empty();
+    ui.add_enabled_ui(!rien, |ui| {
+        ui.menu_button("Retirer une rareté", |ui| {
+            ui.label(egui::RichText::new("De ce classeur seulement").weak());
+            ui.separator();
+            for rarete in &raretes.a_retirer {
+                let bouton =
+                    egui::Button::new(rarete.nom.as_str()).shortcut_text(compte_des_cartes(rarete));
+                if ui
+                    .add_enabled(rarete.masquees > 0, bouton)
+                    .on_hover_text(
+                        "Ses cartes n'ont plus de case dans ce classeur, sauf celles que vous \
+                         possédez. Les autres classeurs ne changent pas.",
+                    )
+                    .on_disabled_hover_text(
+                        "Vous possédez toutes ses cartes : elles gardent leur case",
+                    )
+                    .clicked()
+                {
+                    geste = Some(Geste::Retirer(rarete.clone()));
+                }
+            }
+            if !raretes.a_remettre.is_empty() {
+                ui.separator();
+            }
+            for rarete in &raretes.a_remettre {
+                let bouton = egui::Button::new(format!("Remettre « {} »", rarete.nom))
+                    .shortcut_text(compte_des_cartes(rarete));
+                if ui
+                    .add(bouton)
+                    .on_hover_text("Ses cartes reprennent leur case dans ce classeur")
+                    .clicked()
+                {
+                    geste = Some(Geste::Remettre(rarete.clone()));
+                }
+            }
+        })
+        .response
+        .on_disabled_hover_text("Ce classeur n'a aucune rareté à retirer");
+    });
+    geste
+}
+
+/// Les cartes d'une rareté dans le classeur, à droite de son nom : toutes, et
+/// celles qu'on possède.
+fn compte_des_cartes(rarete: &Retiree) -> String {
+    let s = |n: usize| if n > 1 { "s" } else { "" };
+    let toutes = rarete.masquees + rarete.gardees;
+    let mut texte = format!("{toutes} carte{}", s(toutes));
+    if rarete.gardees > 0 {
+        let gardees = rarete.gardees;
+        texte.push_str(&format!(", {gardees} possédée{}", s(gardees)));
+    }
+    texte
+}
+
 fn origine(o: OrigineCouverture) -> &'static str {
     match o {
         OrigineCouverture::Booster => "cover booster",
@@ -1206,6 +1351,186 @@ mod tests {
             (),
         )
         .unwrap();
+    }
+
+    /// Un vrai classeur : (rareté, quantité) par ligne.
+    fn classeur_de(paths: &Paths, code: &str, lignes: &[(&str, i64)]) {
+        std::fs::create_dir_all(paths.dossier_classeur(code)).unwrap();
+        let conn = ygo_db::rusqlite::Connection::open(paths.classeur_db(code)).unwrap();
+        ygo_db::schema::creer_tout(&conn, ygo_db::schema::DDL_CLASSEUR).unwrap();
+        for (rarete, quantite) in lignes {
+            conn.execute(
+                "INSERT INTO cards (name, set_code, rarity, quantite, possessed) \
+                 VALUES ('X', 'LOCH-JP001', ?1, ?2, ?2 > 0)",
+                (rarete, quantite),
+            )
+            .unwrap();
+        }
+    }
+
+    /// La grille de l'accueil, jouée image par image dans un contexte sans
+    /// fenêtre.
+    struct Banc {
+        ctx: egui::Context,
+        temps: f64,
+        formes: Vec<egui::epaint::ClippedShape>,
+    }
+
+    impl Banc {
+        fn nouveau(e: &mut EcranAccueil) -> Self {
+            let mut banc = Self {
+                ctx: egui::Context::default(),
+                temps: 0.0,
+                formes: Vec::new(),
+            };
+            for _ in 0..3 {
+                banc.image(e, Vec::new());
+            }
+            banc
+        }
+
+        fn image(&mut self, e: &mut EcranAccueil, events: Vec<egui::Event>) {
+            self.temps += 0.05;
+            let entree = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 900.0),
+                )),
+                time: Some(self.temps),
+                events,
+                ..Default::default()
+            };
+            let mut sortie = self.ctx.run_ui(entree, |racine| e.grille(racine));
+            // Sans moteur de rendu, personne ne consomme les textures.
+            sortie.textures_delta.clear();
+            self.formes = sortie.shapes;
+        }
+
+        /// Le rectangle d'un texte de la dernière image, s'il est dessiné.
+        fn rect_de(&self, texte: &str) -> Option<egui::Rect> {
+            fn chercher(forme: &egui::Shape, texte: &str) -> Option<egui::Rect> {
+                match forme {
+                    egui::Shape::Text(t) if t.galley.text() == texte => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    egui::Shape::Vec(formes) => formes.iter().find_map(|f| chercher(f, texte)),
+                    _ => None,
+                }
+            }
+            self.formes.iter().find_map(|c| chercher(&c.shape, texte))
+        }
+
+        /// Un clic complet au centre d'un texte.
+        fn cliquer(&mut self, e: &mut EcranAccueil, texte: &str, button: egui::PointerButton) {
+            let pos = self
+                .rect_de(texte)
+                .unwrap_or_else(|| panic!("« {texte} » n'est pas dessiné"))
+                .center();
+            let appui = |pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![appui(true)],
+                vec![appui(false)],
+                Vec::new(),
+            ] {
+                self.image(e, events);
+            }
+            self.temps += 1.0;
+        }
+
+        /// Clic droit sur une tuile, puis une entrée de « Retirer une rareté ».
+        fn choisir(&mut self, e: &mut EcranAccueil, code: &str, entree: &str) {
+            self.cliquer(e, code, egui::PointerButton::Secondary);
+            self.cliquer(e, "Retirer une rareté", egui::PointerButton::Primary);
+            self.cliquer(e, entree, egui::PointerButton::Primary);
+        }
+    }
+
+    #[test]
+    fn le_menu_compte_toutes_les_cartes_d_une_rarete() {
+        let rarete = |masquees, gardees| Retiree {
+            nom: "Ultra Rare".to_owned(),
+            masquees,
+            gardees,
+            partout: false,
+        };
+        assert_eq!(compte_des_cartes(&rarete(1, 0)), "1 carte");
+        assert_eq!(compte_des_cartes(&rarete(18, 0)), "18 cartes");
+        assert_eq!(compte_des_cartes(&rarete(1, 1)), "2 cartes, 1 possédée");
+        assert_eq!(
+            compte_des_cartes(&rarete(19, 37)),
+            "56 cartes, 37 possédées"
+        );
+    }
+
+    /// « Grandmaster, j'en veux plus, mais uniquement sur le display que j'ai
+    /// choisi » : le clic droit sur une tuile la retire de ce classeur, et de
+    /// lui seul ; le même menu l'y remet.
+    #[test]
+    fn le_clic_droit_retire_une_rarete_d_un_seul_classeur() {
+        let (_tmp, racine) = installation();
+        let paths = Paths::depuis_racine(&racine);
+        let lignes = [
+            ("Ultra Rare", 0),
+            ("Grand Master Rare", 0),
+            ("Grand Master Rare", 1),
+        ];
+        classeur_de(&paths, "LOCH-JP", &lignes);
+        classeur_de(&paths, "LOCR-JP", &lignes);
+        let mut e = EcranAccueil::ouvrir(racine);
+        let totaux = |e: &EcranAccueil| -> Vec<(String, usize)> {
+            e.classeurs
+                .iter()
+                .map(|c| (c.code.clone(), c.total))
+                .collect()
+        };
+        let attendu = |loch| vec![("LOCH-JP".to_owned(), loch), ("LOCR-JP".to_owned(), 3)];
+        assert_eq!(totaux(&e), attendu(3));
+
+        let mut banc = Banc::nouveau(&mut e);
+        banc.choisir(&mut e, "LOCH-JP", "Grand Master Rare");
+        assert_eq!(totaux(&e), attendu(2), "la possédée garde sa case");
+        assert_eq!(
+            e.message_csv.take(),
+            Some((
+                "LOCH-JP — « Grand Master Rare » (1 carte, 1 possédée gardée) \
+                 retirée de ce classeur"
+                    .to_owned(),
+                false
+            ))
+        );
+        assert!(banc.rect_de("Retirer une rareté").is_none(), "menu refermé");
+        assert!(e.menu.is_none(), "il se relira à la prochaine ouverture");
+
+        banc.choisir(&mut e, "LOCH-JP", "Remettre « Grand Master Rare »");
+        assert_eq!(totaux(&e), attendu(3));
+        assert_eq!(
+            e.message_csv.take(),
+            Some((
+                "LOCH-JP — « Grand Master Rare » remise dans ce classeur".to_owned(),
+                false
+            ))
+        );
+    }
+
+    /// Une rareté dont on possède toutes les cartes ne se retire pas : elles
+    /// garderaient leur case, et le clic semblerait sans effet.
+    #[test]
+    fn une_rarete_toute_possedee_ne_se_retire_pas() {
+        let (_tmp, racine) = installation();
+        let paths = Paths::depuis_racine(&racine);
+        classeur_de(&paths, "LOCH-JP", &[("Ultra Rare", 0), ("Super Rare", 1)]);
+        let mut e = EcranAccueil::ouvrir(racine);
+        let mut banc = Banc::nouveau(&mut e);
+        banc.choisir(&mut e, "LOCH-JP", "Super Rare");
+        assert_eq!(e.message_csv, None);
+        let choix = raretes_retirees::choix_du_classeur(&paths, "LOCH-JP");
+        assert!(choix.a_remettre.is_empty());
     }
 
     /// Les créations réclamées par l'import se consomment aussi.

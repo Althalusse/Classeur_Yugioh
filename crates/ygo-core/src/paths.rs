@@ -40,6 +40,47 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{CoreError, Result};
 
+/// Le code de classeur que donne une source, un CSV ou une saisie : espaces
+/// ôtés, en capitales. `None` s'il ne peut pas nommer un classeur.
+///
+/// Capitales, chiffres et tirets, 16 caractères au plus : la forme de tous
+/// les codes que la base propose (1 517 au 2026-12-22). Le code nomme le
+/// dossier du classeur ; tout ce qui en crée un passe par ici.
+///
+/// ```
+/// use ygo_core::paths::code_de_classeur;
+/// assert_eq!(code_de_classeur(" ra05 ").as_deref(), Some("RA05"));
+/// assert_eq!(code_de_classeur("LOCH-JP").as_deref(), Some("LOCH-JP"));
+/// assert_eq!(code_de_classeur(".."), None);
+/// assert_eq!(code_de_classeur("RD/KP01"), None);
+/// assert_eq!(code_de_classeur("  "), None);
+/// ```
+#[must_use]
+pub fn code_de_classeur(texte: &str) -> Option<String> {
+    let code = texte.trim().to_uppercase();
+    let forme = code
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-');
+    (forme && (1..=16).contains(&code.len())).then_some(code)
+}
+
+/// Le dossier que désigne un code qui n'en nomme aucun. Il n'existe pas : ce
+/// qu'on y cherche est introuvable, ce qu'on y efface n'est rien.
+const SANS_DOSSIER: &str = "_code_refuse";
+
+/// Le code, s'il nomme un dossier et rien d'autre ; sinon [`SANS_DOSSIER`].
+///
+/// Refusés : un séparateur, un lecteur (`C:`), un nom vide ou fait de points
+/// et d'espaces — `..` désigne le dossier parent, et Windows, qui les retire
+/// en fin de chemin, lit `...` comme `classeur_creer/` lui-même.
+fn nom_de_dossier(code: &str) -> &str {
+    if code.contains(['/', '\\', ':']) || code.trim_matches(['.', ' ']).is_empty() {
+        SANS_DOSSIER
+    } else {
+        code
+    }
+}
+
 /// Emplacements de l'arborescence de données, calculés une fois.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -97,8 +138,13 @@ impl Paths {
     }
 
     /// `bdd/classeur_creer/<CODE>/` — dossier d'un classeur.
+    ///
+    /// Toujours un enfant de `classeur_creer/`, quel que soit le code. `..`
+    /// désignait `bdd/` tout entier, et la purge d'une création l'effaçait
+    /// (audit du 2026-11-23) : un tel code désigne désormais un dossier qui
+    /// n'existe pas.
     pub fn dossier_classeur(&self, code_set: &str) -> PathBuf {
-        self.classeurs().join(code_set)
+        self.classeurs().join(nom_de_dossier(code_set))
     }
 
     /// `bdd/classeur_creer/<CODE>/<CODE>.db` — base d'un classeur.
@@ -107,7 +153,7 @@ impl Paths {
     /// (`LOCH-JP/LOCH-JP.db`).
     pub fn classeur_db(&self, code_set: &str) -> PathBuf {
         self.dossier_classeur(code_set)
-            .join(format!("{code_set}.db"))
+            .join(format!("{}.db", nom_de_dossier(code_set)))
     }
 
     /// `bdd/app_config.json` — préférences utilisateur.
@@ -317,6 +363,40 @@ mod tests {
         );
         assert_eq!(p.app_log(), Path::new("/app/logs/app.log"));
         assert_eq!(p.crash_log(), Path::new("/app/crash_natif.log"));
+    }
+
+    /// Aucun code ne sort de `classeur_creer/` — audit du 2026-11-23.
+    #[test]
+    fn un_classeur_reste_dans_son_dossier() {
+        let p = Paths::depuis_racine("/app");
+        for code in [
+            "",
+            " ",
+            ".",
+            "..",
+            "...",
+            ". .",
+            "../..",
+            "../RA05",
+            "RA05/..",
+            "/etc",
+            "..\\RA05",
+            "C:",
+            "C:\\Windows",
+        ] {
+            let dossier = p.dossier_classeur(code);
+            assert_eq!(dossier, p.classeurs().join(SANS_DOSSIER), "« {code} »");
+            assert_eq!(
+                p.classeur_db(code).parent(),
+                Some(dossier.as_path()),
+                "« {code} »"
+            );
+        }
+        // Un dossier au nom inhabituel, mais bien à sa place, s'ouvre encore.
+        assert_eq!(
+            p.classeur_db("Mon classeur 2.0"),
+            Path::new("/app/bdd/classeur_creer/Mon classeur 2.0/Mon classeur 2.0.db")
+        );
     }
 
     #[test]

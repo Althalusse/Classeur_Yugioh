@@ -5,7 +5,7 @@ classeur : chaque tirage à sa place, avec sa rareté, son illustration et son
 édition, et pour chaque carte possédée, l'état de chaque exemplaire.
 
 Application de bureau pour **Windows**, écrite en **Rust** (interface egui).
-Version actuelle : **2.0.19**.
+Version actuelle : **2.0.20**.
 
 > Projet de fan, non officiel, sans lien avec Konami ni avec Cardmarket.
 > *Yu-Gi-Oh!* et les illustrations des cartes appartiennent à leurs ayants
@@ -75,11 +75,13 @@ Version actuelle : **2.0.19**.
   recherche. Toujours à jour : une carte ajoutée à son classeur sort de la
   liste.
 - **Retirer une rareté** — une rareté qu'on ne collectionne pas (les Grand
-  Master Rare, par exemple) se retire d'un classeur, ou de tous, d'un clic
-  droit sur l'une de ses cartes : elle n'a plus de case, ne compte plus dans
-  les totaux, les statistiques ni les listes d'envies, et les cartes qu'on en
-  possède restent. Le bandeau du classeur la remet, ou, pour tous les
-  classeurs, les Options (« Raretés retirées de tous les classeurs »).
+  Master Rare, par exemple) se retire d'un clic droit : sur un classeur, à
+  l'accueil, pour lui seul ; ou sur l'une de ses cartes, pour ce classeur ou
+  pour tous. Elle n'a plus de case, ne compte plus dans les totaux, les
+  statistiques ni les listes d'envies, et les cartes qu'on en possède
+  restent. Elle se remet par le même clic droit sur le classeur, par le
+  bandeau du classeur ouvert, ou, pour tous les classeurs, dans les Options
+  (« Raretés retirées de tous les classeurs »).
 - **Noms français officiels** — jamais inventés : une carte sans nom français
   officiel garde son nom anglais.
 - **Statistiques**, **corbeille** (un classeur supprimé se restaure), **fiche
