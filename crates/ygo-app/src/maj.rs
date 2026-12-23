@@ -35,7 +35,7 @@
 //! jour : refuser une base valide parce qu'un second serveur n'a pas répondu
 //! coûterait une initialisation entière pour rien.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ygo_core::paths::Paths;
 use ygo_core::version::{self, InfoVersion};
@@ -201,6 +201,10 @@ pub struct Bilan {
     pub version: Option<String>,
     /// Les numéros manquants rattrapés dans les classeurs existants.
     pub numeros: crate::numeros_absents::Partout,
+    /// La copie des classeurs faite avant de les réécrire : son dossier, `None`
+    /// s'il n'y a aucun classeur, ou pourquoi elle a échoué — ils n'ont alors
+    /// pas été touchés.
+    pub sauvegarde: std::result::Result<Option<PathBuf>, String>,
 }
 
 /// Reconstruit la base, puis enregistre la version obtenue.
@@ -212,8 +216,10 @@ pub struct Bilan {
 /// 3. `bdd/last_update.txt` — pour que l'étape 2 du prochain démarrage sache ;
 ///    puis `bdd/sets_hors_base.json`, les sets que la base n'a pas encore
 ///    (cf. [`crate::sets_hors_base`]) ;
-/// 4. les classeurs existants : images de repli, noms FR, puis numéros
-///    manquants rattrapés depuis leur Set list (cf. [`crate::numeros_absents`]).
+/// 4. les classeurs existants, **copiés d'abord** ([`crate::sauvegardes`],
+///    2026-12-22) : images de repli, noms FR, puis numéros manquants rattrapés
+///    depuis leur Set list (cf. [`crate::numeros_absents`]). Sans copie, cette
+///    étape n'a pas lieu.
 ///
 /// La progression est celle de [`crate::init`] : ce module n'en ajoute pas.
 /// L'étape 3 dure quelques millisecondes, elle n'a rien à annoncer.
@@ -251,6 +257,44 @@ pub async fn mettre_a_jour(
     if let Err(e) = crate::sets_yugipedia::rafraichir(paths, client).await {
         tracing::warn!(erreur = %e, "sets OCG hors base : liste non recalculée");
     }
+    let (sauvegarde, numeros) = rattraper_classeurs(paths, client).await;
+    tracing::info!(
+        version = version.as_deref().unwrap_or("inconnue"),
+        cartes = comptages.cartes,
+        tirages = comptages.tirages,
+        "MAJ BDD — terminée"
+    );
+    Ok(Bilan {
+        comptages,
+        version,
+        numeros,
+        sauvegarde,
+    })
+}
+
+/// L'étape 4 de [`mettre_a_jour`] : une copie des classeurs, puis ce que la
+/// nouvelle base leur apporte.
+async fn rattraper_classeurs(
+    paths: &Paths,
+    client: &ClientHttp,
+) -> (
+    std::result::Result<Option<PathBuf>, String>,
+    crate::numeros_absents::Partout,
+) {
+    use crate::numeros_absents::{Mode, Partout};
+
+    if paths.classeurs_existants().is_empty() {
+        return (Ok(None), Partout::default());
+    }
+    let motif = crate::sauvegardes::Motif::MajBase;
+    let sauvegarde = match crate::sauvegardes::avant(paths, motif) {
+        Ok(dossier) => dossier,
+        Err(e) => {
+            tracing::error!(erreur = %e,
+                "classeurs non sauvegardés — ils ne sont pas réalignés sur la nouvelle base");
+            return (Err(e.to_string()), Partout::default());
+        }
+    };
     // Une nouvelle base peut porter de nouvelles adresses d'image : c'est le
     // moment de retenter ce que la source primaire avait refusé (demande du
     // 2026-10-02). Rien ne part ici — les images suivent à l'ouverture.
@@ -283,7 +327,7 @@ pub async fn mettre_a_jour(
     // sa Set list (cf. `numeros_absents::partout`). Après les noms FR : les
     // lignes ajoutées en reçoivent un si la base en a un.
     let raretes = ygo_core::rarity::Priorites::charger(paths.rarity_config());
-    let numeros = crate::numeros_absents::partout(paths, client, &raretes).await;
+    let numeros = crate::numeros_absents::partout(paths, client, &raretes, Mode::Prudent).await;
     tracing::info!(
         numeros = numeros.numeros,
         lignes = numeros.lignes,
@@ -291,19 +335,10 @@ pub async fn mettre_a_jour(
         introuvables = numeros.introuvables,
         illustrations = numeros.illustrations,
         echecs = numeros.echecs,
+        suspendus = numeros.suspendus.len(),
         "classeurs réalignés sur Yugipedia d'après la mise à jour"
     );
-    tracing::info!(
-        version = version.as_deref().unwrap_or("inconnue"),
-        cartes = comptages.cartes,
-        tirages = comptages.tirages,
-        "MAJ BDD — terminée"
-    );
-    Ok(Bilan {
-        comptages,
-        version,
-        numeros,
-    })
+    (Ok(Some(sauvegarde)), numeros)
 }
 
 /// Écrit `bdd/last_update.txt` d'après le serveur. Silencieux en cas d'échec.

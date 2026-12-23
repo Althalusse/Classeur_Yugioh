@@ -101,6 +101,8 @@ pub struct PanneauCsv {
     rapport: Option<ygo_app::import::Rapport>,
     /// Le fichier analysé porte les colonnes de l'export « Application ».
     application: bool,
+    /// Les lignes du fichier qui n'ont pas pu être lues, et pourquoi.
+    illisibles: Vec<ygo_app::scanflip::LigneIllisible>,
     /// Une boîte de dialogue ouverte sur un fil, et ce qu'elle remplira.
     dialogue: Option<Dialogue>,
 }
@@ -252,6 +254,7 @@ impl PanneauCsv {
             format: ygo_app::export::Format::default(),
             rapport: None,
             application: false,
+            illisibles: Vec::new(),
             dialogue: None,
         }
     }
@@ -318,14 +321,15 @@ impl PanneauCsv {
         let chemin = PathBuf::from(self.chemin_import.trim());
         match ygo_app::scanflip::lire(&chemin) {
             Ok(lecture) => {
-                let bases = ygo_app::import::bases_pour(paths, &lecture.lignes);
-                self.rapport = Some(ygo_app::import::planifier(&lecture.lignes, &bases));
+                self.rapport = Some(ygo_app::import::analyser(paths, &lecture.lignes));
                 self.application = lecture.application;
+                self.illisibles = lecture.illisibles;
                 None
             }
             Err(e) => {
                 self.rapport = None;
                 self.application = false;
+                self.illisibles.clear();
                 Some((e.to_string(), true))
             }
         }
@@ -496,6 +500,20 @@ impl PanneauCsv {
                         "{} ligne(s) de classeur seraient écrites.",
                         rapport.ecritures.len()
                     ));
+                    quantites_changees(ui, &rapport);
+                    if !self.illisibles.is_empty() {
+                        ui.add_space(8.0);
+                        egui::CollapsingHeader::new(format!(
+                            "{} ligne(s) du fichier illisible(s), ignorée(s)",
+                            self.illisibles.len()
+                        ))
+                        .id_salt("lignes-illisibles")
+                        .show(ui, |ui| {
+                            for l in &self.illisibles {
+                                ui.small(format!("ligne {} · {}", l.numero, l.raison));
+                            }
+                        });
+                    }
                     if self.application {
                         ui.small(
                             "Fichier au format Application : la rareté exacte et \
@@ -650,14 +668,7 @@ impl PanneauCsv {
                     {
                         match ygo_app::import::appliquer(paths, &rapport) {
                             Ok(bilan) => {
-                                retour.message = Some((
-                                    format!(
-                                        "Import appliqué — {} ligne(s) dans {}",
-                                        bilan.ecrites,
-                                        bilan.classeurs.join(", ")
-                                    ),
-                                    false,
-                                ));
+                                retour.message = Some((message_import(&bilan), false));
                                 retour.importe = true;
                                 self.rapport = None;
                                 self.face = Face::Fermee;
@@ -665,7 +676,10 @@ impl PanneauCsv {
                             Err(e) => retour.message = Some((e.to_string(), true)),
                         }
                     }
-                    ui.small("Les lignes que le CSV ne nomme pas gardent leur quantité.");
+                    ui.small(
+                        "Les lignes que le CSV ne nomme pas gardent leur quantité. Vos \
+                         classeurs sont copiés dans « backups » avant d'écrire.",
+                    );
                     ui.add_space(8.0);
                 });
             });
@@ -761,6 +775,78 @@ impl PanneauCsv {
             });
         retour
     }
+}
+
+/// Au plus combien de quantités changées se montrent : au-delà, la liste ne se
+/// lit plus. Les baisses viennent en premier.
+const CHANGEMENTS_MONTRES: usize = 300;
+
+/// Les quantités que l'import changera, les baisses d'abord et en couleur : ce
+/// sont elles qui retirent des cartes.
+fn quantites_changees(ui: &mut egui::Ui, rapport: &ygo_app::import::Rapport) {
+    if rapport.changements.is_empty() {
+        return;
+    }
+    let (total, baisses) = (rapport.changements.len(), rapport.baisses());
+    let titre = titre_des_changements(total, baisses);
+    ui.add_space(8.0);
+    if baisses > 0 {
+        ui.colored_label(ui.visuals().warn_fg_color, &titre);
+    }
+    egui::CollapsingHeader::new(if baisses > 0 {
+        "Voir les quantités qui changent".to_owned()
+    } else {
+        titre
+    })
+    .id_salt("quantites-changees")
+    .show(ui, |ui| {
+        for c in rapport.changements.iter().take(CHANGEMENTS_MONTRES) {
+            let texte = egui::RichText::new(format!(
+                "{} · {} → {} · {}",
+                c.code, c.avant, c.apres, c.nom
+            ))
+            .small();
+            ui.label(if c.baisse() {
+                texte.color(ui.visuals().warn_fg_color)
+            } else {
+                texte
+            });
+        }
+        if total > CHANGEMENTS_MONTRES {
+            ui.weak(format!("… et {} autre(s)", total - CHANGEMENTS_MONTRES));
+        }
+    });
+}
+
+/// Le titre de la liste des quantités qui changent — fonction pure.
+#[must_use]
+pub fn titre_des_changements(total: usize, baisses: usize) -> String {
+    if baisses > 0 {
+        format!("{total} quantité(s) changent, dont {baisses} à la baisse")
+    } else {
+        format!("{total} quantité(s) changent, aucune à la baisse")
+    }
+}
+
+/// Ce que l'import a fait, en une phrase, et où est la copie d'avant.
+#[must_use]
+pub fn message_import(bilan: &ygo_app::import::Bilan) -> String {
+    let mut texte = format!(
+        "Import appliqué — {} ligne(s) dans {}",
+        bilan.ecrites,
+        bilan.classeurs.join(", ")
+    );
+    if let Some(nom) = bilan
+        .sauvegarde
+        .as_deref()
+        .and_then(std::path::Path::file_name)
+    {
+        texte.push_str(&format!(
+            " · copie d'avant : backups/{}",
+            nom.to_string_lossy()
+        ));
+    }
+    texte
 }
 
 /// Ce qu'un format d'export mettra dans le fichier, en deux ou trois

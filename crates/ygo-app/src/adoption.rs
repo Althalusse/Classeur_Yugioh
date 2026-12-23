@@ -31,6 +31,7 @@
 //! | `last_update.txt` | **non** | sans base, une version serait un mensonge |
 //! | `fr_names_cache.json` | **non** | jamais lu par ce portage |
 //! | `card_images_externes`, `logs/` | **non** | à la V1.0.4 ; les prendre serait les lui reprendre |
+//! | `img/replis.json` | **non** | il dit quels fichiers effacer, et se refait tout seul ([`crate::replis`]) |
 //!
 //! `cardinfo.db` non reprise est le choix qui structure le reste : il fait
 //! tomber le coût de 450 à 290 Mo, et une base reconstruite est plus sûre
@@ -49,6 +50,9 @@ use std::path::{Path, PathBuf};
 use ygo_core::paths::Paths;
 
 use crate::error::{AppError, Result};
+
+/// Le nom du registre des replis dans `img/`, jamais repris.
+const REGISTRE_REPLIS: &str = "replis.json";
 
 /// Ce qu'une adoption a repris.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -144,8 +148,10 @@ pub fn adopter(source: &Path, destination: &Path) -> Result<Bilan> {
     }
 
     // Les images : reconstructibles, mais au prix de milliers de requêtes.
+    // Sauf le registre des replis : il ordonne des effacements, et la source
+    // peut être l'installation d'un autre (audit du 2026-12-22, défaut C1).
     if origine.img().is_dir() {
-        bilan.octets += copier_dossier(&origine.img(), &cible.img())?;
+        bilan.octets += copier_dossier_sauf(&origine.img(), &cible.img(), REGISTRE_REPLIS)?;
         bilan.images = fichiers_recursifs(&cible.img());
     }
 
@@ -168,10 +174,23 @@ pub fn adopter(source: &Path, destination: &Path) -> Result<Bilan> {
 
 /// Copie un dossier entier, récursivement. Rend les octets copiés.
 fn copier_dossier(de: &Path, vers: &Path) -> Result<u64> {
+    copier_dossier_sauf(de, vers, "")
+}
+
+/// Comme [`copier_dossier`], en laissant l'entrée de ce nom à la racine du
+/// dossier. La casse ne compte pas : sous Windows, elle ne distingue rien.
+fn copier_dossier_sauf(de: &Path, vers: &Path, sauf: &str) -> Result<u64> {
     std::fs::create_dir_all(vers)?;
     let mut octets = 0;
     for entree in std::fs::read_dir(de)? {
         let entree = entree?;
+        if entree
+            .file_name()
+            .to_str()
+            .is_some_and(|nom| nom.eq_ignore_ascii_case(sauf))
+        {
+            continue;
+        }
         let chemin = entree.path();
         let destination = vers.join(entree.file_name());
         if entree.file_type()?.is_dir() {
@@ -248,6 +267,10 @@ pub fn non_repris() -> Vec<(&'static str, &'static str)> {
             "table de la V1.0.4, que ce portage ne lit pas",
         ),
         ("logs/", "le journal de la V1.0.4 lui appartient"),
+        (
+            "img/replis.json",
+            "il dit quels fichiers effacer — il se refait à la mise à jour suivante",
+        ),
     ]
 }
 
@@ -397,6 +420,28 @@ mod tests {
         assert!(!cible.fr_names_cache().exists(), "jamais lu par ce portage");
     }
 
+    /// Audit du 2026-12-22, défaut C1 : le registre d'un autre faisait effacer
+    /// des fichiers. Il ne suit pas — ni sous un autre assortiment de
+    /// majuscules, que Windows lirait pareil.
+    #[test]
+    fn le_registre_des_replis_n_est_pas_repris() {
+        for nom in ["replis.json", "Replis.JSON"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let source = tmp.path().join("tiers");
+            let destination = tmp.path().join("rust");
+            let origine = installation(&source);
+            std::fs::write(origine.img().join(nom), b"[]").unwrap();
+
+            let bilan = adopter(&source, &destination).unwrap();
+            assert_eq!(bilan.images, 3, "les images, elles, suivent toutes");
+            assert!(!Paths::depuis_racine(&destination).img().join(nom).exists());
+            assert!(
+                origine.img().join(nom).exists(),
+                "la source reste ce qu'elle était"
+            );
+        }
+    }
+
     /// La source n'est jamais touchée : la V1.0.4 reste l'oracle.
     #[test]
     fn la_source_reste_intacte() {
@@ -489,7 +534,7 @@ mod tests {
     #[test]
     fn la_liste_des_non_repris_est_explicite() {
         let liste = non_repris();
-        assert_eq!(liste.len(), 5);
+        assert_eq!(liste.len(), 6);
         assert!(liste.iter().all(|(_, raison)| !raison.is_empty()));
         assert!(liste.iter().any(|(quoi, _)| *quoi == "bdd/cardinfo.db"));
     }

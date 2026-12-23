@@ -46,6 +46,20 @@
 //! L'application sera partagée : ces limites doivent tenir pour cent
 //! utilisateurs comme pour un. Elles ne sont pas des réglages de performance.
 //! Voir aussi [`crate::cache`], qui évite de redemander ce qu'on a déjà.
+//!
+//! # Ce que le client refuse — 2026-12-22
+//!
+//! Suites de l'audit de sécurité :
+//!
+//! - **une adresse non chiffrée**, demandée ou atteinte par redirection
+//!   ([`adresse_sure`]). Toutes les sources sont en HTTPS ;
+//! - **une image d'un autre hôte** que Yugipedia et YGOPRODeck
+//!   ([`hote_d_image`]) : l'adresse d'une image vient d'un classeur ou d'une
+//!   base, qui peuvent venir d'un tiers. Relevé sur l'installation réelle :
+//!   les 175 924 adresses d'images désignent ces deux domaines ;
+//! - **une réponse sans fin** ([`lire_corps`] et les constantes `MAX_…`) :
+//!   chaque plafond laisse au moins dix fois la taille relevée ce jour-là,
+//!   trois fois pour une image.
 
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
@@ -124,6 +138,25 @@ pub const BACKOFF_BASE: Duration = Duration::from_millis(500);
 /// Repris de `status_forcelist=(429, 500, 502, 503, 504)`.
 pub const STATUTS_A_REESSAYER: [u16; 5] = [429, 500, 502, 503, 504];
 
+/// Plafond d'une réponse d'API. Le catalogue YGOPRODeck complet pèse 22 Mo.
+pub const MAX_API: u64 = 256 * 1024 * 1024;
+
+/// Plafond d'une réponse de Yugipedia. La plus grosse des 709 gardées en cache
+/// au 2026-12-22 pèse 1 Mo.
+pub const MAX_YUGIPEDIA: u64 = 16 * 1024 * 1024;
+
+/// Plafond d'une image. Le plus gros scan de la collection réelle pèse 14 Mo.
+pub const MAX_IMAGE: u64 = 40 * 1024 * 1024;
+
+/// Plafond de l'archive YGOJSON, qui pèse 34 Mo.
+pub const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
+
+/// Plafond d'un fichier de prix Cardmarket. Le plus gros pèse 18 Mo.
+pub const MAX_PRIX: u64 = 256 * 1024 * 1024;
+
+/// Nombre de redirections suivies, celui de `reqwest` par défaut.
+const REDIRECTIONS: usize = 10;
+
 type Limiteur = RateLimiter<NotKeyed, InMemoryState, DefaultClock>;
 
 /// Quotas par famille d'hôtes.
@@ -159,9 +192,9 @@ impl Quotas {
     /// Limiteur applicable à une URL, s'il y en a un.
     fn pour(&self, url: &str) -> Option<&Limiteur> {
         let hote = hote_de(url)?;
-        if hote.ends_with("yugipedia.com") {
+        if est_du_domaine(&hote, "yugipedia.com") {
             Some(&self.yugipedia)
-        } else if hote.ends_with("ygoprodeck.com") {
+        } else if est_du_domaine(&hote, "ygoprodeck.com") {
             Some(&self.ygoprodeck)
         } else {
             None
@@ -187,7 +220,116 @@ static SERIE_YUGIPEDIA: tokio::sync::Semaphore = tokio::sync::Semaphore::const_n
 /// L'URL vise-t-elle Yugipedia (wiki, API ou serveur d'images) ?
 #[must_use]
 pub fn est_yugipedia(url: &str) -> bool {
-    hote_de(url).is_some_and(|h| h.ends_with("yugipedia.com"))
+    hote_de(url).is_some_and(|h| est_du_domaine(&h, "yugipedia.com"))
+}
+
+/// L'hôte est-il ce domaine ou un de ses sous-domaines ?
+///
+/// Comparer la seule fin du nom laisserait passer `faux-yugipedia.com`.
+fn est_du_domaine(hote: &str, domaine: &str) -> bool {
+    hote.strip_suffix(domaine)
+        .is_some_and(|reste| reste.is_empty() || reste.ends_with('.'))
+}
+
+/// Cette adresse peut-elle être demandée ? HTTPS, et rien d'autre.
+///
+/// ```
+/// use ygo_sources::http::adresse_sure;
+/// assert!(adresse_sure("https://yugipedia.com/api.php"));
+/// assert!(!adresse_sure("http://yugipedia.com/api.php"));
+/// assert!(!adresse_sure("file:///C:/Windows/win.ini"));
+/// assert!(!adresse_sure("pas une adresse"));
+/// ```
+#[must_use]
+pub fn adresse_sure(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| url_sure(&u))
+}
+
+fn url_sure(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" || serveur_d_essai(url)
+}
+
+/// Les serveurs que les tests ouvrent sur la machine elle-même, en HTTP.
+///
+/// Seulement dans une compilation de développement : l'exécutable publié ne
+/// connaît pas cette exception.
+fn serveur_d_essai(url: &reqwest::Url) -> bool {
+    cfg!(debug_assertions) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+}
+
+/// L'adresse est-elle celle d'une image que l'application télécharge ?
+///
+/// Les deux seuls domaines d'images de l'application, en HTTPS.
+///
+/// ```
+/// use ygo_sources::http::hote_d_image;
+/// assert!(hote_d_image("https://ms.yugipedia.com//9/96/X-RA05-EN-UR.png"));
+/// assert!(hote_d_image("https://images.ygoprodeck.com/images/cards/1.jpg"));
+/// assert!(!hote_d_image("https://faux-yugipedia.com/x.png"));
+/// assert!(!hote_d_image("https://yugipedia.com.pirate.tld/x.png"));
+/// assert!(!hote_d_image("https://yugipedia.com@pirate.tld/x.png"));
+/// assert!(!hote_d_image("http://ms.yugipedia.com/x.png"));
+/// ```
+#[must_use]
+pub fn hote_d_image(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        serveur_d_essai(&u)
+            || (u.scheme() == "https"
+                && u.host_str().is_some_and(|h| {
+                    est_du_domaine(h, "yugipedia.com") || est_du_domaine(h, "ygoprodeck.com")
+                }))
+    })
+}
+
+/// L'adresse est-elle celle d'un fichier publié sur GitHub ?
+///
+/// Pour la mise à jour de l'application : l'exécutable et son empreinte ne se
+/// prennent pas ailleurs.
+///
+/// ```
+/// use ygo_sources::http::fichier_github;
+/// let release = "https://github.com/Althalusse/Classeur_Yugioh/releases/download";
+/// assert!(fichier_github(&format!("{release}/V2.0.20/ygo-ui.exe")));
+/// assert!(!fichier_github("https://github.com.pirate.tld/ygo-ui.exe"));
+/// assert!(!fichier_github("http://github.com/ygo-ui.exe"));
+/// ```
+#[must_use]
+pub fn fichier_github(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        serveur_d_essai(&u) || (u.scheme() == "https" && u.host_str() == Some("github.com"))
+    })
+}
+
+/// Lit le corps d'une réponse, sans jamais garder plus de `maximum` octets.
+///
+/// # Errors
+///
+/// Rend une erreur si la lecture est coupée ou si le plafond est dépassé —
+/// annoncé par l'en-tête ou constaté en route.
+pub async fn lire_corps(
+    url: &str,
+    mut reponse: reqwest::Response,
+    maximum: u64,
+) -> Result<Vec<u8>> {
+    let trop = || SourceError::TropVolumineux {
+        url: url.to_owned(),
+        maximum,
+    };
+    if reponse.content_length().is_some_and(|n| n > maximum) {
+        return Err(trop());
+    }
+    let mut octets = Vec::new();
+    while let Some(morceau) = reponse
+        .chunk()
+        .await
+        .map_err(|e| SourceError::reseau(url, e))?
+    {
+        if (octets.len() + morceau.len()) as u64 > maximum {
+            return Err(trop());
+        }
+        octets.extend_from_slice(&morceau);
+    }
+    Ok(octets)
 }
 
 /// Attend son tour pour une requête Yugipedia, et le garde tant que le
@@ -238,6 +380,15 @@ impl ClientHttp {
             .user_agent(USER_AGENT)
             .connect_timeout(DELAI_CONNEXION)
             .timeout(DELAI_REQUETE)
+            .redirect(reqwest::redirect::Policy::custom(|essai| {
+                if essai.previous().len() >= REDIRECTIONS {
+                    essai.error("trop de redirections")
+                } else if url_sure(essai.url()) {
+                    essai.follow()
+                } else {
+                    essai.error("redirection vers une adresse non chiffrée")
+                }
+            }))
             .pool_max_idle_per_host(16)
             .build()
             .map_err(|e| SourceError::reseau("construction du client", e))?;
@@ -283,6 +434,9 @@ impl ClientHttp {
     /// L'archive YGOJSON pèse plus de cent mégaoctets : elle a besoin d'un
     /// délai bien plus large que les appels d'API.
     pub async fn get_avec_delai(&self, url: &str, delai: Duration) -> Result<reqwest::Response> {
+        if !adresse_sure(url) {
+            return Err(SourceError::AdresseRefusee(url.to_owned()));
+        }
         // Une adresse trouvée absente il y a peu n'est pas redemandée : c'est
         // la règle « une image, une fois » d'YGOPRODeck, appliquée aussi à
         // celles qui n'existent pas.
@@ -377,10 +531,44 @@ impl ClientHttp {
         url: &str,
         delai: Duration,
     ) -> Result<T> {
+        self.lire_puis_garder(url, delai, Ok).await
+    }
+
+    /// GET désérialisé en JSON, puis **analysé** — la réponse n'entre au cache
+    /// qu'ensuite.
+    ///
+    /// # Pourquoi — audit du 2026-12-22, défaut C4
+    ///
+    /// Une réponse de Yugipedia est gardée trente jours. Elle l'était dès
+    /// qu'elle se lisait comme du JSON, avant que quiconque ait regardé son
+    /// contenu : une page vandalisée qui faisait échouer l'analyse la faisait
+    /// échouer trente jours, même corrigée une heure plus tard. Une réponse que
+    /// `analyser` refuse n'est donc pas gardée, et une réponse déjà gardée
+    /// qu'il refuse est redemandée.
+    ///
+    /// # Errors
+    ///
+    /// Celles de [`Self::get_json`], et celle que rend `analyser`.
+    pub async fn get_json_analyse<T, V, F>(&self, url: &str, analyser: F) -> Result<V>
+    where
+        T: serde::de::DeserializeOwned,
+        F: Fn(T) -> Result<V>,
+    {
+        self.lire_puis_garder(url, DELAI_REQUETE, analyser).await
+    }
+
+    async fn lire_puis_garder<T, V, F>(&self, url: &str, delai: Duration, analyser: F) -> Result<V>
+    where
+        T: serde::de::DeserializeOwned,
+        F: Fn(T) -> Result<V>,
+    {
         let garde = crate::cache::actif().zip(crate::cache::duree_de_cache(url));
         if let Some((cache, duree)) = garde {
             if let Some(octets) = cache.lire(url, duree) {
-                if let Ok(valeur) = serde_json::from_slice(&octets) {
+                if let Some(valeur) = serde_json::from_slice(&octets)
+                    .ok()
+                    .and_then(|t| analyser(t).ok())
+                {
                     tracing::debug!(url, "réponse reprise du cache");
                     return Ok(valeur);
                 }
@@ -390,15 +578,18 @@ impl ClientHttp {
         // lecture du corps.
         let jeton = en_serie(url).await;
         let reponse = self.get_ok_avec_delai(url, delai).await?;
-        let octets = reponse
-            .bytes()
-            .await
-            .map_err(|e| SourceError::reseau(url, e))?;
+        let maximum = if est_yugipedia(url) {
+            MAX_YUGIPEDIA
+        } else {
+            MAX_API
+        };
+        let octets = lire_corps(url, reponse, maximum).await?;
         drop(jeton);
-        let valeur =
-            serde_json::from_slice(&octets).map_err(|e| SourceError::deserialisation(url, e))?;
-        // Gardée seulement une fois lue : une page d'erreur ou un JSON tronqué
-        // ne doit pas servir trente jours.
+        let valeur = analyser(
+            serde_json::from_slice(&octets).map_err(|e| SourceError::deserialisation(url, e))?,
+        )?;
+        // Gardée seulement une fois lue et comprise : une page d'erreur, un
+        // JSON tronqué ou une page vandalisée ne doit pas servir trente jours.
         if let Some((cache, _)) = garde {
             cache.ecrire(url, &octets);
         }
@@ -406,6 +597,9 @@ impl ClientHttp {
     }
 
     /// Accès au client sous-jacent, pour les appelants qui streament eux-mêmes.
+    ///
+    /// Les redirections restent contrôlées ; l'adresse de départ, elle, est à
+    /// passer à [`adresse_sure`], et le corps à borner comme [`lire_corps`].
     pub fn brut(&self) -> &reqwest::Client {
         &self.client
     }
@@ -554,6 +748,80 @@ mod tests {
             "cent passages sans limiteur : {:?}",
             debut.elapsed()
         );
+    }
+
+    /// Audit du 2026-12-22 : une comparaison de fin de nom prenait un domaine
+    /// voisin pour la source.
+    #[test]
+    fn un_domaine_voisin_n_est_pas_la_source() {
+        assert!(est_yugipedia("https://ms.yugipedia.com//a/ab/X.png"));
+        for faux in [
+            "https://fauxyugipedia.com/x.png",
+            "https://yugipedia.com.pirate.tld/x.png",
+            "https://pirate.tld/yugipedia.com/x.png",
+        ] {
+            assert!(!est_yugipedia(faux), "{faux}");
+            assert!(!hote_d_image(faux), "{faux}");
+        }
+    }
+
+    #[tokio::test]
+    async fn une_adresse_non_chiffree_n_est_pas_demandee() {
+        let client = ClientHttp::new().unwrap();
+        for url in ["http://yugipedia.com/api.php", "ftp://x/y", "", "C:\\x"] {
+            assert!(
+                matches!(client.get(url).await, Err(SourceError::AdresseRefusee(_))),
+                "{url:?}"
+            );
+        }
+    }
+
+    /// Un serveur local qui rend une réponse toute faite, une fois.
+    fn servir(reponse: Vec<u8>) -> String {
+        use std::io::{Read as _, Write as _};
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adresse = format!("http://{}/x", ecoute.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for connexion in ecoute.incoming() {
+                let mut c = connexion.unwrap();
+                let mut tampon = [0_u8; 2048];
+                let _ = c.read(&mut tampon);
+                let _ = c.write_all(&reponse);
+            }
+        });
+        adresse
+    }
+
+    #[tokio::test]
+    async fn une_redirection_vers_une_adresse_non_chiffree_n_est_pas_suivie() {
+        let adresse = servir(
+            b"HTTP/1.1 302 Found\r\nLocation: http://yugipedia.com/x\r\n\
+              Content-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        );
+        let client = ClientHttp::new().unwrap();
+        let erreur = client.brut().get(&adresse).send().await.unwrap_err();
+        assert!(erreur.is_redirect(), "{erreur:?}");
+    }
+
+    /// Le plafond tient, que la taille soit annoncée ou non.
+    #[tokio::test]
+    async fn une_reponse_trop_lourde_est_coupee() {
+        let client = ClientHttp::new().unwrap();
+        for entete in ["Content-Length: 5000\r\n", ""] {
+            let mut reponse =
+                format!("HTTP/1.1 200 OK\r\n{entete}Connection: close\r\n\r\n").into_bytes();
+            reponse.extend(std::iter::repeat_n(b'x', 5000));
+            let adresse = servir(reponse);
+
+            let r = client.get_ok(&adresse).await.unwrap();
+            assert_eq!(lire_corps(&adresse, r, 5000).await.unwrap().len(), 5000);
+            let r = client.get_ok(&adresse).await.unwrap();
+            assert!(matches!(
+                lire_corps(&adresse, r, 4999).await,
+                Err(SourceError::TropVolumineux { maximum: 4999, .. })
+            ));
+        }
     }
 
     #[test]

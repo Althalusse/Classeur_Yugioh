@@ -995,7 +995,8 @@ impl EcranOptions {
                          RA05-EN136) — une carte possédée est seulement signalée. Rien \
                          n'est inventé : une carte introuvable est signalée et laissée de \
                          côté. Fait aussi tout seul après chaque mise à jour de la base \
-                         ou de l'application, et à la création d'un classeur.",
+                         ou de l'application, et à la création d'un classeur. Vos classeurs \
+                         sont copiés avant dans « backups » (avant_realignement_…).",
                     )
                     .on_disabled_hover_text("Lancée — suivez la bande de progression.")
                     .clicked();
@@ -1036,9 +1037,12 @@ impl EcranOptions {
     /// La confirmation de mise à jour.
     ///
     /// Elle existe parce que l'opération remplace la base. Elle dit surtout ce
-    /// qui n'est **pas** touché — les classeurs et les possessions vivent dans
-    /// d'autres fichiers — parce que c'est la question que l'on se pose devant
-    /// un bouton qui parle de reconstruire une base.
+    /// qu'il advient des classeurs, parce que c'est la question que l'on se pose
+    /// devant un bouton qui parle de reconstruire une base.
+    ///
+    /// Elle a longtemps affirmé qu'ils n'étaient pas touchés : faux depuis que
+    /// la mise à jour les réaligne (2026-10-10), relevé par l'audit du
+    /// 2026-12-22. Les quantités ne bougent pas ; les lignes, si.
     ///
     /// Et quand il n'y a rien à mettre à jour, elle le dit **avant** de faire
     /// descendre l'archive : cf. [`Geste`].
@@ -1078,8 +1082,13 @@ impl EcranOptions {
                      cardinfo.db entièrement reconstruite (≈ 160 Mo sur disque).",
                 );
                 ui.add_space(6.0);
-                ui.label("Vos classeurs et vos possessions ne sont pas touchés :");
-                ui.small("ils vivent dans classeur/*.db, que cette opération ne lit même pas.");
+                ui.label("Vos quantités et vos états ne changent pas.");
+                ui.small(
+                    "Les classeurs sont ensuite réalignés sur la nouvelle base et sur \
+                     Yugipedia : noms français, raretés, images, cartes manquantes ajoutées, \
+                     fausses lignes non possédées retirées. Ils sont copiés avant dans \
+                     « backups » (avant_maj_base_…).",
+                );
                 ui.add_space(6.0);
                 ui.small(
                     "La base est construite à côté puis mise en place d'un coup : \

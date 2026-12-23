@@ -80,10 +80,17 @@
 //! (`ID image` : `-1589717855`) n'est pas une formule et reste tel quel.
 //! Sur la collection réelle, aucune cellule n'est concernée : le fichier
 //! produit est identique à celui d'avant.
+//!
+//! Depuis le 2026-12-22, la même règle vaut **au milieu** d'une cellule, après
+//! un « ; » ou un retour à la ligne : un Excel français coupe ce fichier sur
+//! les points-virgules, et `Dragon;=1+1` y donnait une formule malgré
+//! l'apostrophe de tête (audit, piste V6). Citer la cellule n'y changerait
+//! rien : ses guillemets ne comptent que s'ils ouvrent la ligne.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use ygo_core::surete::QUANTITE_MAX;
 
 use crate::error::{AppError, Result};
 
@@ -277,13 +284,17 @@ pub struct Lecture {
 ///
 /// Une quantité vide, négative ou non numérique n'est pas une quantité :
 /// la ligne est écartée plutôt qu'importée à zéro, parce qu'importer zéro
-/// **effacerait** une possession que le CSV n'a jamais voulu nier.
+/// **effacerait** une possession que le CSV n'a jamais voulu nier. Au-delà de
+/// [`QUANTITE_MAX`], ce n'en est pas une non plus (audit du 2026-12-22, défaut
+/// C11).
 fn quantite(texte: &str) -> Option<i64> {
     let t = texte.trim();
     if t.is_empty() {
         return None;
     }
-    t.parse::<i64>().ok().filter(|n| *n >= 0)
+    t.parse::<i64>()
+        .ok()
+        .filter(|n| (0..=QUANTITE_MAX).contains(n))
 }
 
 /// Décode la cellule `N° Artwork`.
@@ -335,7 +346,28 @@ fn est_un_nombre_negatif(cellule: &str) -> bool {
         .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
-/// Une cellule qu'un tableur ne pourra pas prendre pour une formule.
+/// Un tableur peut-il commencer une cellule après ce caractère ?
+///
+/// Le fichier est séparé par des virgules, mais un Excel français l'ouvre en
+/// coupant sur « ; » : `Dragon;=1+1` y devient deux cellules, dont une formule.
+/// Un retour à la ligne commence une rangée, donc une cellule.
+fn ouvre_une_cellule(c: char) -> bool {
+    matches!(c, ';' | '\n' | '\r')
+}
+
+/// Ce début de cellule ferait-il une formule — ou une apostrophe à distinguer
+/// de celle que [`proteger`] pose ?
+fn debut_a_proteger(suite: &str) -> bool {
+    match suite.chars().next() {
+        // Un nombre négatif s'affiche comme un nombre, il ne calcule rien.
+        Some('-') => !est_un_nombre_negatif(suite.split(ouvre_une_cellule).next().unwrap_or(suite)),
+        Some(c) => c == '\'' || DEBUTS_DE_FORMULE.contains(&c),
+        None => false,
+    }
+}
+
+/// Une cellule qu'un tableur ne pourra pas prendre pour une formule — ni en
+/// tête, ni après un « ; » ou un retour à la ligne.
 ///
 /// ```
 /// use ygo_app::scanflip::proteger;
@@ -346,24 +378,25 @@ fn est_un_nombre_negatif(cellule: &str) -> bool {
 /// assert_eq!(proteger("'déjà cité"), "''déjà cité");
 /// assert_eq!(proteger("-1589717855"), "-1589717855");
 /// assert_eq!(proteger("Dragon Blanc aux Yeux Bleus"), "Dragon Blanc aux Yeux Bleus");
+/// assert_eq!(proteger("Dragon;=1+1;fin"), "Dragon;'=1+1;fin");
+/// assert_eq!(proteger("Dragon\n@SOMME(A1)"), "Dragon\n'@SOMME(A1)");
 /// ```
 #[must_use]
 pub fn proteger(cellule: &str) -> String {
-    let a_proteger = match cellule.chars().next() {
-        // Un nombre négatif s'affiche comme un nombre, il ne calcule rien.
-        Some('-') => !est_un_nombre_negatif(cellule),
-        Some(c) => c == '\'' || DEBUTS_DE_FORMULE.contains(&c),
-        None => false,
-    };
-    if a_proteger {
-        format!("'{cellule}")
-    } else {
-        cellule.to_owned()
+    let mut sortie = String::with_capacity(cellule.len() + 1);
+    let mut debut = true;
+    for (i, c) in cellule.char_indices() {
+        if debut && cellule.get(i..).is_some_and(debut_a_proteger) {
+            sortie.push('\'');
+        }
+        sortie.push(c);
+        debut = ouvre_une_cellule(c);
     }
+    sortie
 }
 
-/// L'inverse de [`proteger`] : retire l'apostrophe qu'il a posée, et elle
-/// seule.
+/// L'inverse de [`proteger`] : retire les apostrophes qu'il a posées, et elles
+/// seules.
 ///
 /// ```
 /// use ygo_app::scanflip::deproteger;
@@ -371,15 +404,32 @@ pub fn proteger(cellule: &str) -> String {
 /// assert_eq!(deproteger("''déjà cité"), "'déjà cité");
 /// assert_eq!(deproteger("'Twas"), "'Twas");
 /// assert_eq!(deproteger("Dragon"), "Dragon");
+/// assert_eq!(deproteger("Dragon;'=1+1;fin"), "Dragon;=1+1;fin");
 /// ```
 #[must_use]
-pub fn deproteger(cellule: &str) -> &str {
-    match cellule.strip_prefix('\'') {
-        Some(reste) if reste.starts_with(|c: char| c == '\'' || DEBUTS_DE_FORMULE.contains(&c)) => {
-            reste
+pub fn deproteger(cellule: &str) -> String {
+    let mut sortie = String::with_capacity(cellule.len());
+    let mut debut = true;
+    let mut caracteres = cellule.chars().peekable();
+    while let Some(c) = caracteres.next() {
+        let posee = debut
+            && c == '\''
+            && caracteres
+                .peek()
+                .is_some_and(|s| *s == '\'' || DEBUTS_DE_FORMULE.contains(s));
+        if posee {
+            // Le caractère protégé suit : il est rendu tel quel, sans être
+            // regardé comme un nouveau début.
+            if let Some(protege) = caracteres.next() {
+                sortie.push(protege);
+                debut = ouvre_une_cellule(protege);
+            }
+            continue;
         }
-        _ => cellule,
+        sortie.push(c);
+        debut = ouvre_une_cellule(c);
     }
+    sortie
 }
 
 /// Lit un fichier au format Scanflip.
@@ -559,10 +609,9 @@ pub fn lire_octets(octets: &[u8]) -> Result<Lecture> {
         // Chaque cellule perd l'apostrophe que l'export a pu lui poser
         // (cf. « Les formules sont neutralisées »).
         let champ = |n: Option<usize>| {
-            deproteger(n.and_then(|i| enregistrement.get(i)).unwrap_or("").trim()).to_owned()
+            deproteger(n.and_then(|i| enregistrement.get(i)).unwrap_or("").trim())
         };
-        let obligatoire =
-            |n: usize| deproteger(enregistrement.get(n).unwrap_or("").trim()).to_owned();
+        let obligatoire = |n: usize| deproteger(enregistrement.get(n).unwrap_or("").trim());
 
         let editions = colonnes.editions.map(champ);
         let (edition, qualite) = edition_et_qualite(&editions);
@@ -573,13 +622,16 @@ pub fn lire_octets(octets: &[u8]) -> Result<Lecture> {
         let quantite = match colonnes.quantite {
             None => 1,
             Some(i) => {
-                let brut = deproteger(enregistrement.get(i).unwrap_or("").trim()).to_owned();
+                let brut = deproteger(enregistrement.get(i).unwrap_or("").trim());
                 match quantite(&brut) {
                     Some(q) => q,
                     None => {
                         lecture.illisibles.push(LigneIllisible {
                             numero,
-                            raison: format!("quantité illisible : {brut:?}"),
+                            raison: format!(
+                                "quantité illisible ou au-delà de {QUANTITE_MAX} : {:?}",
+                                brut.chars().take(24).collect::<String>()
+                            ),
                         });
                         continue;
                     }
@@ -1231,6 +1283,54 @@ mod tests {
         assert_eq!(relu.lignes[0].nom, piege);
         assert_eq!(relu.lignes[0].complement, sortie.complement);
         assert_eq!(relu.lignes[1].nom, normale.nom);
+    }
+
+    /// Toutes les suites de cinq signes parmi ceux qui comptent : chacune
+    /// revient à l'identique, et aucune cellule — coupée sur les « ; » et les
+    /// lignes, comme le fait un Excel français — ne commence par une formule.
+    #[test]
+    fn la_protection_est_exacte_et_complete() {
+        const SIGNES: [char; 9] = ['=', '\'', ';', '\n', '\r', '\t', '-', '1', 'é'];
+        let mut textes = vec![String::new()];
+        for _ in 0..5 {
+            let precedents = textes.clone();
+            for t in &precedents {
+                for s in SIGNES {
+                    textes.push(format!("{t}{s}"));
+                }
+            }
+            textes.sort_unstable();
+            textes.dedup();
+        }
+        assert!(textes.len() > 60_000, "{}", textes.len());
+        for t in &textes {
+            let protege = proteger(t);
+            assert_eq!(&deproteger(&protege), t, "aller-retour de {t:?}");
+            for cellule in protege.split(ouvre_une_cellule) {
+                assert!(
+                    !cellule.starts_with(['=', '\t'])
+                        && (!cellule.starts_with('-') || est_un_nombre_negatif(cellule)),
+                    "{t:?} → {protege:?}"
+                );
+            }
+        }
+    }
+
+    /// Audit du 2026-12-22, défaut C11 : au-delà de 9 999, la ligne est
+    /// écartée, et le rapport le dit.
+    #[test]
+    fn une_quantite_demesuree_ecarte_la_ligne() {
+        assert_eq!(quantite("9999"), Some(9999));
+        for trop in ["10000", "9223372036854775807", "99999999999999999999"] {
+            assert_eq!(quantite(trop), None);
+            let mut csv = String::from(&COLONNES.join(","));
+            csv.push_str(&format!(
+                "\nFrançais (France),RA02,RA02-FR001,Chat,C,NM,,,{trop},,\n"
+            ));
+            let lecture = lire_octets(csv.as_bytes()).unwrap();
+            assert!(lecture.lignes.is_empty());
+            assert!(lecture.illisibles[0].raison.contains("9999"));
+        }
     }
 
     /// Une collection sans cellule piégée s'écrit au caractère près comme

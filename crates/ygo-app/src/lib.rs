@@ -28,6 +28,8 @@
 //! les consomme et rien ne casse.
 
 #![forbid(unsafe_code)]
+// Les tests fabriquent leurs bases à la main (cf. `clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod accueil;
 pub mod adoption;
@@ -62,6 +64,7 @@ pub mod possession;
 pub mod raretes;
 pub mod raretes_retirees;
 pub mod replis;
+pub mod sauvegardes;
 pub mod scanflip;
 pub mod scans;
 pub mod selecteur;

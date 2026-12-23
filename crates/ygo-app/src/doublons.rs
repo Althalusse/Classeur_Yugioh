@@ -215,11 +215,12 @@ pub fn planifier(lignes: &[Ligne], reference: &Priorites) -> Rapport {
 
 /// Lit un classeur et rend le plan de dédoublonnage. N'écrit rien.
 pub fn analyser(conn: &Connection, reference: &Priorites) -> Result<Rapport> {
-    let mut requete = conn.prepare(
+    let mut requete = conn.prepare(&format!(
         "SELECT rowid, COALESCE(set_code, ''), COALESCE(rarity, ''), \
-                COALESCE(extended_art, 0), COALESCE(quantite, 0) \
+                COALESCE(extended_art, 0), {} \
          FROM cards ORDER BY rowid",
-    )?;
+        crate::possession::exemplaires_sql(conn)?
+    ))?;
     let lignes: Vec<Ligne> = requete
         .query_map([], |l| {
             Ok(Ligne {
@@ -236,16 +237,12 @@ pub fn analyser(conn: &Connection, reference: &Priorites) -> Result<Rapport> {
 
 /// Supprime les lignes du plan, **toutes dans une seule transaction**.
 ///
-/// Rend le nombre de lignes supprimées.
+/// Rend le nombre de lignes supprimées : une ligne devenue possédée depuis
+/// l'analyse reste ([`crate::possession::retirer_lignes`]).
 pub fn appliquer(conn: &mut Connection, rapport: &Rapport) -> Result<usize> {
+    let rowids: Vec<i64> = rapport.suppressions.iter().map(|s| s.rowid).collect();
     let tx = conn.transaction()?;
-    let mut supprimees = 0;
-    {
-        let mut requete = tx.prepare("DELETE FROM cards WHERE rowid = ?1")?;
-        for s in &rapport.suppressions {
-            supprimees += requete.execute([s.rowid])?;
-        }
-    }
+    let supprimees = crate::possession::retirer_lignes(&tx, &rowids)?.len();
     tx.commit()?;
     Ok(supprimees)
 }
@@ -323,6 +320,33 @@ mod tests {
             "{:?}",
             rapport.suppressions
         );
+    }
+
+    /// Audit du 2026-12-22 : une quantité saisie entre l'analyse et le
+    /// nettoyage garde sa ligne.
+    #[test]
+    fn une_quantite_saisie_apres_l_analyse_garde_sa_ligne() {
+        let mut conn = ygo_db::connexion::en_memoire().unwrap();
+        ygo_db::schema::creer_tout(&conn, ygo_db::schema::DDL_CLASSEUR).unwrap();
+        conn.execute(
+            "INSERT INTO cards (rowid, set_code, rarity, quantite, possessed) VALUES \
+                 (13, 'SDWD-EN013', '3', 0, 0), (50, 'SDWD-EN013', 'Common', 1, 1), \
+                 (14, 'SDWD-EN014', '3', 0, 0), (51, 'SDWD-EN014', 'Common', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let rapport = analyser(&conn, &options()).unwrap();
+        assert_eq!(rapport.suppressions.len(), 2);
+        conn.execute(
+            "UPDATE cards SET quantite = 2, possessed = 1 WHERE rowid = 13",
+            [],
+        )
+        .unwrap();
+        assert_eq!(appliquer(&mut conn, &rapport).unwrap(), 1);
+        let restent: i64 = conn
+            .query_row("SELECT SUM(quantite) FROM cards", [], |l| l.get(0))
+            .unwrap();
+        assert_eq!(restent, 4, "les deux exemplaires saisis sont là");
     }
 
     /// Le cas de `RA02` : une ligne canonique possédée, deux abrégées vides.

@@ -26,9 +26,10 @@ members = [
 exclude = ["prototypes/accueil-egui", "prototypes/accueil-iced"]
 
 [workspace.package]
-version = "2.0.20"
+version = "2.0.21"
 edition = "2021"
-rust-version = "1.85"
+# Ce qu'egui 0.36 demande, et la version épinglée par `rust-toolchain.toml`.
+rust-version = "1.95"
 license = "GPL-3.0-or-later"
 authors = ["Althalusse"]
 repository = "https://github.com/Althalusse/Classeur_Yugioh"
@@ -56,7 +57,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tracing-appender = "0.2"
-rusqlite = { version = "0.37", features = ["bundled"] }
+# `backup` : copier un classeur ouvert, d'un seul tenant ; `cache` : les
+# requêtes préparées ; `fallible_uint` : lire et écrire des `usize`, que rusqlite
+# ne fait plus de lui-même depuis la 0.38. Pas de jeu par défaut : il tire
+# SQLite pour WebAssembly, sans usage ici.
+rusqlite = { version = "0.44", default-features = false, features = ["backup", "bundled", "cache", "fallible_uint"] }
 # Lecture/écriture CSV. Le format Scanflip cite ses champs (« Minerva la
 # Demoiselle, Seigneur Lumière ») : un découpage naïf sur la virgule
 # couperait 21 des 407 lignes de l'export réel en plein milieu.
@@ -87,7 +92,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 governor = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util", "time", "sync", "macros"] }
-zip = { version = "6", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Yugipedia : le wikitext des Set lists. `regex` pour dérouler les liens
 # `[[A|B]]`, `html-escape` pour reproduire `html.unescape` du Python — deux
@@ -118,6 +123,10 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 indexing_slicing = "warn"
+# Couper un texte à une position qui tombe au milieu d'une lettre accentuée
+# arrête le programme : `texte[..2]` est à écrire `texte.get(..2)`. Deux arrêts
+# trouvés par l'audit du 2026-12-22 venaient de là (export CSV, artworks).
+string_slice = "warn"
 todo = "warn"
 unimplemented = "deny"
 

@@ -49,16 +49,20 @@ pub struct Bilan {
 ///
 /// Reprend `os.path.basename(urlparse(url).path)`. Les paramètres de requête
 /// et l'ancre sont écartés : `…/12345.jpg?v=2#x` donne `12345.jpg`.
+///
+/// # Un nom, et rien d'autre — 2026-12-22
+///
+/// Couper sur `/` ne suffit pas : l'adresse peut venir d'un classeur ou d'une
+/// base écrits par un tiers, et Windows sépare aussi sur `\`. Une fin
+/// d'adresse comme `..\..\nom.bat` ou `C:x.png` aurait désigné un fichier en
+/// dehors de `img/`. Un nom qui n'en est pas un est refusé
+/// ([`ygo_core::surete::nom_simple`]) : la carte reste sans image.
 #[must_use]
 pub fn nom_de_fichier(url: &str) -> Option<String> {
     let sans_ancre = url.split('#').next().unwrap_or(url);
     let sans_requete = sans_ancre.split('?').next().unwrap_or(sans_ancre);
     let dernier = sans_requete.rsplit('/').next()?;
-    if dernier.is_empty() {
-        None
-    } else {
-        Some(dernier.to_owned())
-    }
+    ygo_core::surete::nom_simple(dernier).then(|| dernier.to_owned())
 }
 
 /// Décide quelles images télécharger.
@@ -190,6 +194,36 @@ mod tests {
         );
         assert_eq!(nom_de_fichier("https://x.tld/"), None);
         assert_eq!(nom_de_fichier(""), None);
+    }
+
+    /// Audit du 2026-12-22, piste V1 : ce que Windows lirait comme un chemin.
+    #[test]
+    fn une_adresse_piegee_ne_nomme_aucun_fichier() {
+        for url in [
+            r"https://ms.yugipedia.com//a/ab/..\..\..\Demarrage\nom.bat",
+            r"https://x.tld/a/C:\Users\Public\x.png",
+            "https://x.tld/a/C:x.png",
+            r"https://x.tld/a/\\serveur\partage\x.png",
+            "https://x.tld/a/..",
+            "https://x.tld/a/x.png:flux",
+            "https://x.tld/a/nul.png",
+        ] {
+            assert_eq!(nom_de_fichier(url), None, "{url}");
+        }
+
+        let ligne = LigneImage {
+            card_image_url: Some(r"https://x.tld/a/..\..\nom.bat".to_owned()),
+            card_image_id: Some(-1),
+        };
+        let (cibles, _) = planifier(
+            &[ligne],
+            SourceImage::Yugipedia,
+            Path::new("img/small"),
+            Path::new("img/X"),
+            |_| None,
+            |_| Retour::Absente,
+        );
+        assert!(cibles.is_empty(), "rien n'est téléchargé : {cibles:?}");
     }
 
     #[test]

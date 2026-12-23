@@ -70,6 +70,13 @@ const PREFIXE_MARQUE: &str = "YGO-UI-VERSION=";
 /// binaire, où [`telecharger`] la cherche.
 pub const MARQUE: &str = concat!("YGO-UI-VERSION=", env!("CARGO_PKG_VERSION"), ";");
 
+/// Taille au-delà de laquelle un fichier joint n'est pas l'application :
+/// 200 Mo. Elle en pèse 16 au 2026-12-22.
+const MAX_EXE: u64 = 200 * 1024 * 1024;
+
+/// Un fichier d'empreinte tient en une ligne.
+const MAX_EMPREINTE: u64 = 4096;
+
 /// D'où vient l'empreinte attendue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Empreinte {
@@ -342,9 +349,10 @@ fn suffixe(exe: &Path, ajout: &str) -> PathBuf {
 ///
 /// # Errors
 ///
-/// Rend une erreur si la Release n'est pas installable, si le téléchargement
-/// échoue, si l'empreinte ne correspond pas ou si l'exécutable n'est pas de la
-/// version annoncée — le fichier est alors effacé.
+/// Rend une erreur si la Release n'est pas installable ou désigne un fichier
+/// hors de GitHub, si le téléchargement échoue, si la taille ou l'empreinte ne
+/// correspond pas ou si l'exécutable n'est pas de la version annoncée — le
+/// fichier est alors effacé.
 pub async fn telecharger<F>(
     client: &ygo_sources::ClientHttp,
     dispo: &Disponible,
@@ -361,19 +369,37 @@ where
         )));
     };
 
+    let sur_github = |url: &str| {
+        if ygo_sources::http::fichier_github(url) {
+            Ok(())
+        } else {
+            Err(AppError::MiseAJour(format!(
+                "la Release {} désigne un fichier hors de GitHub — rien n'est téléchargé",
+                dispo.tag
+            )))
+        }
+    };
+    sur_github(url_exe)?;
+    if *taille > MAX_EXE {
+        return Err(AppError::MiseAJour(format!(
+            "l'exécutable joint à {} est bien trop gros ({} Mo) — rien n'est téléchargé",
+            dispo.tag,
+            taille / 1_048_576
+        )));
+    }
+
     let attendue = match empreinte {
         Empreinte::Publiee(h) => h.clone(),
         Empreinte::Fichier(url) => {
-            let texte = client
-                .get_ok(url)
-                .await?
-                .text()
-                .await
-                .map_err(|e| ygo_sources::SourceError::reseau(url.as_str(), e))?;
-            lire_empreinte(&texte)
+            sur_github(url)?;
+            let reponse = client.get_ok(url).await?;
+            let octets = ygo_sources::http::lire_corps(url, reponse, MAX_EMPREINTE).await?;
+            lire_empreinte(&String::from_utf8_lossy(&octets))
                 .ok_or_else(|| AppError::MiseAJour(format!("{EMPREINTE} illisible")))?
         }
     };
+    // La taille que l'API annonce ; à défaut, le plafond.
+    let plafond = if *taille > 0 { *taille } else { MAX_EXE };
 
     let destination = chemin_nouveau(exe);
     let mut reponse = client
@@ -393,13 +419,23 @@ where
                 return Err(ygo_sources::SourceError::reseau(url_exe.as_str(), e).into());
             }
         };
+        recus += morceau.len() as u64;
+        if recus > plafond {
+            break;
+        }
         hacheur.update(&morceau);
         fichier.write_all(&morceau)?;
-        recus += morceau.len() as u64;
         progression(recus, total);
     }
     fichier.flush()?;
     drop(fichier);
+
+    if recus > plafond || (*taille > 0 && recus != *taille) {
+        let _ = std::fs::remove_file(&destination);
+        return Err(AppError::MiseAJour(format!(
+            "taille différente de celle annoncée — fichier écarté (attendue {plafond} octets)"
+        )));
+    }
 
     let obtenue = hexa(&hacheur.finalize());
     if obtenue != attendue {
@@ -436,7 +472,13 @@ pub fn sauvegarder(paths: &Paths, version_courante: &str) -> Result<PathBuf> {
 /// Copie les classeurs et les réglages dans `backups/<dossier>/`.
 ///
 /// Le geste de [`sauvegarder`], sous un autre nom de dossier — c'est aussi
-/// celui du contrôle complet ([`crate::controle`]).
+/// celui du contrôle complet ([`crate::controle`]) et de
+/// [`crate::sauvegardes`].
+///
+/// Chaque base est copiée par SQLite, d'un seul tenant
+/// ([`ygo_db::connexion::copier`]) : le classeur ouvert à l'écran l'est tel
+/// qu'on le voit. Une base que SQLite ne lit pas est copiée telle quelle, avec
+/// ses fichiers : abîmée, elle vaut encore mieux que rien.
 ///
 /// # Errors
 ///
@@ -460,10 +502,30 @@ fn copier_dossier(source: &Path, cible: &Path) -> Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(cible)?;
+    let mut contenu = Vec::new();
     for entree in std::fs::read_dir(source)? {
         let entree = entree?;
-        let chemin = entree.path();
-        let destination = cible.join(entree.file_name());
+        contenu.push((entree.path(), cible.join(entree.file_name())));
+    }
+    let mut copiees = std::collections::HashSet::new();
+    for (chemin, destination) in &contenu {
+        if chemin.is_file() && chemin.extension().is_some_and(|e| e == "db") {
+            match ygo_db::connexion::copier(chemin, destination) {
+                Ok(()) => {
+                    copiees.insert(chemin.clone());
+                    for suffixe in ygo_db::connexion::COMPAGNONS {
+                        copiees.insert(ygo_db::connexion::compagnon(chemin, suffixe));
+                    }
+                }
+                Err(e) => tracing::warn!(base = %chemin.display(), erreur = %e,
+                    "sauvegarde : base que SQLite ne lit pas, copiée telle quelle"),
+            }
+        }
+    }
+    for (chemin, destination) in contenu {
+        if copiees.contains(&chemin) {
+            continue;
+        }
         if chemin.is_dir() {
             copier_dossier(&chemin, &destination)?;
         } else {
@@ -797,6 +859,42 @@ mod tests {
         );
     }
 
+    /// Audit du 2026-12-22 : plus gros ou plus court qu'annoncé, le fichier est
+    /// écarté sans attendre la fin ni l'empreinte.
+    #[tokio::test]
+    async fn une_taille_differente_de_celle_annoncee_est_refusee() {
+        let mut contenu = vec![7u8; 50_000];
+        contenu.extend_from_slice(b"YGO-UI-VERSION=9.9.9;");
+        let reelle = contenu.len() as u64;
+        let adresse = serveur(contenu.clone(), empreinte_de(&contenu));
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join(EXE);
+        let client = ygo_sources::ClientHttp::new().unwrap();
+        for annoncee in [reelle - 1, reelle + 1, MAX_EXE + 1] {
+            let r = telecharger(&client, &dispo_locale(&adresse, annoncee), &exe, |_, _| {}).await;
+            assert!(
+                matches!(&r, Err(AppError::MiseAJour(_))),
+                "{annoncee} : {r:?}"
+            );
+            assert!(!chemin_nouveau(&exe).exists());
+        }
+    }
+
+    /// Une Release ne fait rien télécharger en dehors de GitHub.
+    #[tokio::test]
+    async fn un_fichier_hors_de_github_n_est_pas_telecharge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join(EXE);
+        let client = ygo_sources::ClientHttp::new().unwrap();
+        let mut dispo = dispo_locale("https://github.com.pirate.tld", 10);
+        dispo.empreinte = Some(Empreinte::Publiee("0".repeat(64)));
+        let r = telecharger(&client, &dispo, &exe, |_, _| {}).await;
+        assert!(
+            matches!(&r, Err(AppError::MiseAJour(m)) if m.contains("hors de GitHub")),
+            "{r:?}"
+        );
+    }
+
     #[test]
     fn la_sauvegarde_copie_les_classeurs_et_les_reglages() {
         let tmp = tempfile::tempdir().unwrap();
@@ -810,5 +908,43 @@ mod tests {
             b"base"
         );
         assert!(cible.join("app_config.json").is_file());
+    }
+
+    /// Le classeur ouvert à l'écran est copié tel qu'on le voit, en un seul
+    /// fichier ; une base abîmée l'est telle quelle, avec les siens.
+    #[test]
+    fn un_classeur_ouvert_est_copie_d_un_seul_tenant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::depuis_racine(tmp.path());
+        std::fs::create_dir_all(paths.dossier_classeur("RA02")).unwrap();
+        std::fs::create_dir_all(paths.dossier_classeur("RA04")).unwrap();
+        let ouvert = ygo_db::connexion::ouvrir(paths.classeur_db("RA02")).unwrap();
+        ygo_db::schema::creer_tout(&ouvert, ygo_db::schema::DDL_CLASSEUR).unwrap();
+        ouvert
+            .execute("INSERT INTO cards (set_code, quantite) VALUES ('X', 2)", [])
+            .unwrap();
+        std::fs::write(paths.dossier_classeur("RA02").join("note.txt"), b"a").unwrap();
+        std::fs::write(paths.classeur_db("RA04"), b"abimee").unwrap();
+        std::fs::write(paths.dossier_classeur("RA04").join("RA04.db-wal"), b"w").unwrap();
+
+        let cible = sauvegarder_dans(&paths, "essai")
+            .unwrap()
+            .join("classeur_creer");
+        let fichiers = |code: &str| {
+            let mut noms: Vec<String> = std::fs::read_dir(cible.join(code))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            noms.sort();
+            noms
+        };
+        assert_eq!(fichiers("RA02"), ["RA02.db", "note.txt"]);
+        assert_eq!(fichiers("RA04"), ["RA04.db", "RA04.db-wal"]);
+        let copie =
+            ygo_db::connexion::ouvrir_lecture_seule(cible.join("RA02").join("RA02.db")).unwrap();
+        let n: i64 = copie
+            .query_row("SELECT quantite FROM cards", [], |l| l.get(0))
+            .unwrap();
+        assert_eq!(n, 2);
     }
 }

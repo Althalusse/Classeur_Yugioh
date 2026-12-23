@@ -356,8 +356,29 @@ fn description(options: &str) -> String {
 /// assert_eq!((e[1].abbr.as_str(), e[1].suffixe.as_str()), ("QCSCR", "AA2"));
 /// assert_eq!(e[1].description, "(8th artwork)");
 /// ```
+///
+/// Une page démesurée ne rend rien : voir [`analyser_galerie`], qui le dit.
 #[must_use]
 pub fn parse_galerie(wikitext: &str) -> Vec<EntreeGalerie> {
+    analyser_galerie(wikitext).unwrap_or_default()
+}
+
+/// Lignes par galerie : une par tirage et par illustration, donc bien plus que
+/// dans une Set list. La plus longue relevée en compte moins de mille.
+const MAX_ENTREES: usize = 20_000;
+
+/// [`parse_galerie`], qui **dit** quand la page est trop grosse pour être
+/// vraie — mêmes raisons et mêmes bornes que
+/// [`analyser_set_list`](super::analyser_set_list) (audit du 2026-12-22,
+/// défaut C5) : la rareté d'un en-tête est recopiée sur chaque ligne du bloc.
+///
+/// # Errors
+///
+/// Rend une erreur si une borne est dépassée.
+pub fn analyser_galerie(wikitext: &str) -> Result<Vec<EntreeGalerie>> {
+    if wikitext.len() > super::MAX_WIKITEXTE {
+        return Err(super::page_demesuree("taille"));
+    }
     let mut entrees = Vec::new();
     for corps in super::extraire_blocs_de(wikitext, BALISE) {
         let mut rarete_du_bloc = String::new();
@@ -369,6 +390,9 @@ pub fn parse_galerie(wikitext: &str) -> Vec<EntreeGalerie> {
             let ligne = ligne.trim();
             if ligne.is_empty() {
                 continue;
+            }
+            if entrees.len() >= MAX_ENTREES {
+                return Err(super::page_demesuree("nombre de lignes"));
             }
             if !ligne.contains(';') {
                 if let Some((nom, options)) =
@@ -393,7 +417,11 @@ pub fn parse_galerie(wikitext: &str) -> Vec<EntreeGalerie> {
                             "abbr" => &mut abbr_du_bloc,
                             _ => continue,
                         };
-                        valeur.trim().clone_into(cible);
+                        let valeur = valeur.trim();
+                        if valeur.chars().count() > super::MAX_LIBELLE {
+                            return Err(super::page_demesuree("en-tête de bloc"));
+                        }
+                        valeur.clone_into(cible);
                     }
                 }
                 continue;
@@ -404,10 +432,14 @@ pub fn parse_galerie(wikitext: &str) -> Vec<EntreeGalerie> {
                 None => (entree, ""),
             };
             let champs: Vec<&str> = principal.split(';').map(str::trim).collect();
-            let numero = champs.first().copied().unwrap_or_default().to_uppercase();
-            if numero.is_empty() || !numero.contains('-') {
+            // Un numéro, et court : sinon la ligne n'est pas une carte.
+            let Some(numero) =
+                ygo_core::surete::numero_propre(champs.first().copied().unwrap_or_default())
+                    .map(|n| n.to_uppercase())
+                    .filter(|n| n.contains('-'))
+            else {
                 continue;
-            }
+            };
             let rarete = match champs.get(2) {
                 Some(r) if !r.is_empty() => (*r).to_owned(),
                 _ => rarete_du_bloc.clone(),
@@ -432,7 +464,7 @@ pub fn parse_galerie(wikitext: &str) -> Vec<EntreeGalerie> {
             });
         }
     }
-    entrees
+    Ok(entrees)
 }
 
 /// L'édition qu'un titre de galerie annonce : `(TCG-EN-1E)` → `1E`, `""`
@@ -579,8 +611,10 @@ pub async fn lire(client: &ClientHttp, nom_set: &str, langue: &str) -> Result<Ga
     let titres = choisir_titres(&titres_galerie(client, nom_set).await?, nom_set, langue);
     let mut galerie = Galerie::default();
     for titre in titres {
-        if let Some(wikitext) = super::artwork::wikitext_page(client, &titre).await? {
-            galerie.entrees.extend(parse_galerie(&wikitext));
+        if let Some(entrees) =
+            super::artwork::analyser_page(client, &titre, analyser_galerie).await?
+        {
+            galerie.entrees.extend(entrees);
             galerie.titres.push(titre);
         }
     }

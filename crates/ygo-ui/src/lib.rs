@@ -35,6 +35,8 @@
 //! contre 27,7), le nombre de dépendances (379 contre 549) et le rendu.
 
 #![forbid(unsafe_code)]
+// Les tests fabriquent leurs bases à la main (cf. `clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod accueil;
 pub mod artworks;

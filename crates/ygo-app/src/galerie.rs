@@ -781,8 +781,19 @@ pub async fn realigner(
                 "Set list non lue : les cartes sans numéro de la galerie restent de côté"),
         }
     }
-    // Leurs versions, que nulle Set list n'annonce.
-    let a_creer = versions_manquantes(&lignes, &galerie);
+    // Leurs versions, que nulle Set list n'annonce. Une galerie qui en annonce
+    // plus que le classeur n'a de lignes n'est pas crue (2026-12-22).
+    let mut a_creer = versions_manquantes(&lignes, &galerie);
+    let prudent = crate::numeros_absents::Mode::Prudent;
+    if !crate::numeros_absents::lignes_plausibles(a_creer.len(), lignes.len(), prudent) {
+        tracing::warn!(
+            classeur,
+            versions = a_creer.len(),
+            lignes = lignes.len(),
+            "la galerie annonce trop de versions pour ce classeur — aucune n'est créée"
+        );
+        a_creer.clear();
+    }
     if !a_creer.is_empty() {
         let mut conn = ygo_db::connexion::ouvrir(&chemin)?;
         bilan.creees = creer_versions(&mut conn, &a_creer)?;

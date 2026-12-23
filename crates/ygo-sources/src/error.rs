@@ -60,6 +60,20 @@ pub enum SourceError {
     /// Archive illisible ou entrée absente.
     #[error("archive illisible : {0}")]
     Archive(String),
+
+    /// Adresse que l'application ne demande pas : non chiffrée, ou hors des
+    /// hôtes prévus.
+    #[error("adresse refusée : {0}")]
+    AdresseRefusee(String),
+
+    /// Réponse plus lourde que tout ce que cette source a jamais servi.
+    #[error("réponse trop volumineuse depuis {url} (plus de {} Mo)", maximum / 1_048_576)]
+    TropVolumineux {
+        /// URL concernée.
+        url: String,
+        /// Plafond, en octets.
+        maximum: u64,
+    },
 }
 
 impl SourceError {

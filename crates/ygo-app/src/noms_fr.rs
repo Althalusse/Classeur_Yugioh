@@ -267,7 +267,7 @@ pub fn rafraichir(paths: &Paths) -> Result<Bilan> {
     let index = Index::charger(&cardinfo)?;
     let mut bilan = Bilan::default();
     for code in paths.classeurs_existants() {
-        let resultat = Connection::open(paths.classeur_db(&code))
+        let resultat = ygo_db::connexion::ouvrir_directe(paths.classeur_db(&code))
             .map_err(crate::error::AppError::from)
             .and_then(|mut conn| {
                 let r = analyser(&conn, &index)?;

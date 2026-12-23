@@ -31,9 +31,24 @@
 //!
 //! **Un exemplaire, pas trois.** Le seuil playset existe pour signaler qu'on
 //! peut jouer la carte, pas pour décider ce que l'utilisateur possède.
+//!
+//! # Aucun contrôle n'efface une carte possédée — 2026-12-22
+//!
+//! Plusieurs passes retirent des lignes : doublons, fausses raretés, noms
+//! régionaux. Chacune jugeait la possession à sa façon, sur la quantité seule,
+//! et l'effacement se faisait un instant après la lecture. Deux trous, trouvés
+//! par l'audit : une quantité saisie **entre** les deux disparaissait avec sa
+//! ligne, et une ligne marquée possédée sans quantité — l'application n'en
+//! crée pas, un classeur venu d'ailleurs peut en porter — ne comptait pas.
+//!
+//! Il n'y a plus qu'une définition, [`POSSEDEE`], et qu'un effacement,
+//! [`retirer_lignes`], qui la vérifie **dans** l'instruction qui efface.
+
+use std::collections::HashSet;
 
 use rusqlite::Connection;
 use ygo_core::paths::Paths;
+use ygo_core::surete::QUANTITE_MAX;
 
 use crate::error::{AppError, Result};
 use crate::exemplaires::Defauts;
@@ -43,6 +58,75 @@ use crate::exemplaires::Defauts;
 /// `PLAYSET_SEUIL` du Python. Trois exemplaires : ce qu'il faut pour jouer une
 /// carte en trois copies dans un deck.
 pub const SEUIL_PLAYSET: i64 = 3;
+
+/// Une ligne possédée, en SQL — **la** définition, la même partout.
+pub const POSSEDEE: &str = "(COALESCE(quantite, 0) > 0 OR COALESCE(possessed, 0) = 1)";
+
+/// [`POSSEDEE`] pour une table dont une colonne peut manquer : un classeur
+/// d'une ancienne version.
+///
+/// Une colonne absente ne vaut pas zéro. Sans `quantite` ni `possessed`, rien
+/// ne dit ce qui est possédé : tout est tenu pour l'être, et rien ne s'efface.
+///
+/// # Errors
+///
+/// Si la table ne se lit pas.
+pub fn condition_possedee(conn: &Connection) -> Result<&'static str> {
+    let colonnes = ygo_db::migrations::colonnes(conn, "cards")?;
+    let a = |nom: &str| colonnes.iter().any(|c| c == nom);
+    Ok(match (a("quantite"), a("possessed")) {
+        (true, true) => POSSEDEE,
+        (true, false) => "(COALESCE(quantite, 0) > 0)",
+        (false, true) => "(COALESCE(possessed, 0) = 1)",
+        (false, false) => "(1)",
+    })
+}
+
+/// Le nombre d'exemplaires d'une ligne, en SQL, tel qu'un contrôle doit le
+/// lire : une ligne marquée possédée sans quantité en compte un.
+///
+/// # Errors
+///
+/// Si la table ne se lit pas.
+pub fn exemplaires_sql(conn: &Connection) -> Result<String> {
+    let possedee = condition_possedee(conn)?;
+    let combien = if possedee.contains("quantite") {
+        "MAX(1, COALESCE(quantite, 0))"
+    } else {
+        "1"
+    };
+    Ok(format!("CASE WHEN {possedee} THEN {combien} ELSE 0 END"))
+}
+
+/// Retire les lignes qu'un contrôle a jugées de trop, **sauf** celles qu'on
+/// possède à cet instant. Rend les `rowid` effectivement retirés.
+///
+/// À appeler dans la transaction de l'appelant.
+///
+/// # Errors
+///
+/// Si le classeur ne s'écrit pas.
+pub fn retirer_lignes(conn: &Connection, rowids: &[i64]) -> Result<HashSet<i64>> {
+    let mut retirees = HashSet::new();
+    if rowids.is_empty() {
+        return Ok(retirees);
+    }
+    let mut requete = conn.prepare(&format!(
+        "DELETE FROM cards WHERE rowid = ?1 AND NOT {}",
+        condition_possedee(conn)?
+    ))?;
+    for rowid in rowids {
+        if requete.execute([rowid])? > 0 {
+            retirees.insert(*rowid);
+        } else {
+            tracing::warn!(
+                rowid,
+                "ligne à retirer gardée : elle est possédée, ou n'est plus là"
+            );
+        }
+    }
+    Ok(retirees)
+}
 
 /// Règle la quantité d'une carte, et le drapeau qui en découle.
 ///
@@ -68,7 +152,8 @@ pub fn regler_quantite(
     crate::exemplaires::regler_quantite(conn, rowid, quantite, defauts)
 }
 
-/// Ajoute `delta` à la quantité d'une carte, sans descendre sous zéro.
+/// Ajoute `delta` à la quantité d'une carte, sans descendre sous zéro ni
+/// dépasser [`QUANTITE_MAX`].
 ///
 /// C'est ce que les boutons `+` et `−` de l'écran appellent. La lecture et
 /// l'écriture sont faites dans la **même** transaction : deux clics rapides ne
@@ -92,7 +177,7 @@ pub fn ajuster(
     let Some(actuelle) = actuelle else {
         return Ok(None);
     };
-    let nouvelle = actuelle.saturating_add(delta).max(0);
+    let nouvelle = actuelle.saturating_add(delta).clamp(0, QUANTITE_MAX);
     // « − » retire un exemplaire standard d'abord : celui qu'on a réglé à
     // part est celui qu'on veut garder (décision du 2026-10-01).
     crate::exemplaires::regler_quantite(&tx, rowid, nouvelle, defauts)?;
@@ -350,6 +435,67 @@ mod tests {
         conn
     }
 
+    /// Audit du 2026-12-22 : l'effacement vérifie la possession au moment
+    /// d'effacer, et une ligne marquée possédée sans quantité compte.
+    #[test]
+    fn un_controle_n_efface_jamais_une_ligne_possedee() {
+        let conn = classeur_de(&[0, 2, 0, 0]);
+        conn.execute("UPDATE cards SET possessed = 1 WHERE rowid = 3", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE cards SET possessed = NULL, quantite = NULL WHERE rowid = 4",
+            [],
+        )
+        .unwrap();
+        let retirees = retirer_lignes(&conn, &[1, 2, 3, 4, 99]).unwrap();
+        assert_eq!(retirees, HashSet::from([1, 4]));
+        assert_eq!(etat(&conn, 2), (1, 2));
+        assert_eq!(etat(&conn, 3), (1, 0));
+
+        let exemplaires: Vec<i64> = conn
+            .prepare(&format!(
+                "SELECT {} FROM cards ORDER BY rowid",
+                exemplaires_sql(&conn).unwrap()
+            ))
+            .unwrap()
+            .query_map([], |l| l.get(0))
+            .unwrap()
+            .map(rusqlite::Result::unwrap)
+            .collect();
+        assert_eq!(
+            exemplaires,
+            [2, 1],
+            "possédée sans quantité : un exemplaire"
+        );
+    }
+
+    /// Une colonne absente n'est pas « zéro exemplaire » : sans rien qui dise
+    /// ce qui est possédé, rien ne s'efface.
+    #[test]
+    fn une_table_sans_colonne_de_possession_ne_perd_rien() {
+        for (colonnes, valeurs, attendues) in [
+            ("set_code TEXT", "('A'), ('B')", vec![]),
+            (
+                "set_code TEXT, quantite INTEGER",
+                "('A', 0), ('B', 2)",
+                vec![1],
+            ),
+            (
+                "set_code TEXT, possessed INTEGER",
+                "('A', 1), ('B', 0)",
+                vec![2],
+            ),
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE cards ({colonnes}); INSERT INTO cards VALUES {valeurs};"
+            ))
+            .unwrap();
+            let retirees = retirer_lignes(&conn, &[1, 2]).unwrap();
+            assert_eq!(retirees, attendues.into_iter().collect(), "{colonnes}");
+        }
+    }
+
     /// « Tout possédé » coche ce qui manque **sans écraser** ce qui est là.
     ///
     /// Ramener un playset de trois à un ne serait pas tout posséder : ce
@@ -557,10 +703,13 @@ mod tests {
     fn un_grand_delta_ne_deborde_pas() {
         let mut conn = classeur();
         regler_quantite(&conn, 1, i64::MAX, &Defauts::default()).unwrap();
+        assert_eq!(etat(&conn, 1), (1, QUANTITE_MAX), "bornée");
         assert_eq!(
-            ajuster(&mut conn, 1, 1, &Defauts::default()).unwrap(),
-            Some(i64::MAX)
+            ajuster(&mut conn, 1, i64::MAX, &Defauts::default()).unwrap(),
+            Some(QUANTITE_MAX),
+            "ce qui est rendu est ce qui est écrit"
         );
+        assert_eq!(etat(&conn, 1), (1, QUANTITE_MAX));
     }
 
     #[test]

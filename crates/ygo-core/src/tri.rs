@@ -222,7 +222,7 @@ pub fn cle_numero(set_code: &str) -> CleNumero<'_> {
     // `set_code.rsplit("-", 1)[-1]` : ce qui suit le dernier tiret, ou la
     // chaîne entière s'il n'y en a pas.
     let suffixe = match set_code.rfind('-') {
-        Some(i) => &set_code[i + 1..],
+        Some(i) => set_code.get(i + 1..).unwrap_or_default(),
         None => set_code,
     };
 
@@ -236,7 +236,7 @@ pub fn cle_numero(set_code: &str) -> CleNumero<'_> {
             .get(1)
             .is_some_and(u8::is_ascii_uppercase);
     let apres_langue = if deux_majuscules {
-        &suffixe[2..]
+        suffixe.get(2..).unwrap_or_default()
     } else {
         suffixe
     };

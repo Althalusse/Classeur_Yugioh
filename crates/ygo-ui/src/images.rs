@@ -143,7 +143,7 @@ impl Cache {
 
         let chemin: PathBuf = dossier.join(&cle.fichier);
         let depart = std::time::Instant::now();
-        let Some(image) = decoder(&chemin) else {
+        let Some(image) = decoder(&chemin, cote_accepte(ctx)) else {
             self.manquants.insert(cle.fichier.clone());
             return None;
         };
@@ -171,9 +171,42 @@ struct Decodee {
     hauteur: usize,
 }
 
-/// Décode un fichier image, ou rend `None` s'il est absent ou illisible.
-fn decoder(chemin: &Path) -> Option<Decodee> {
+/// Le plus grand côté d'image que la carte graphique accepte.
+///
+/// Au-delà, elle refuse la texture et l'application se ferme : c'est à vérifier
+/// avant tout envoi (audit du 2026-12-22, défaut C6).
+#[must_use]
+pub fn cote_accepte(ctx: &egui::Context) -> u32 {
+    let cote = ctx.input(|i| i.max_texture_side);
+    u32::try_from(cote).unwrap_or(u32::MAX)
+}
+
+/// Les dimensions d'une image, lues dans son en-tête sans la décoder.
+///
+/// Le format se lit dans le **contenu**, comme egui le fait pour afficher : un
+/// fichier dont l'extension ment reste montré.
+///
+/// `None` si ce n'est pas une image, ou si elle est démesurée
+/// ([`ygo_core::surete::image_affichable`]) : elle ne s'affichera pas.
+#[must_use]
+pub fn dimensions(octets: &[u8]) -> Option<(u32, u32)> {
+    let (largeur, hauteur) = image::ImageReader::new(std::io::Cursor::new(octets))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    ygo_core::surete::image_affichable(largeur, hauteur).then_some((largeur, hauteur))
+}
+
+/// Décode un fichier image, ou rend `None` s'il est absent, illisible ou plus
+/// grand que `cote_max`.
+fn decoder(chemin: &Path, cote_max: u32) -> Option<Decodee> {
     let octets = std::fs::read(chemin).ok()?;
+    let taille = dimensions(&octets).filter(|(l, h)| *l.max(h) <= cote_max);
+    if taille.is_none() {
+        tracing::warn!(fichier = %chemin.display(), "image illisible ou démesurée, ignorée");
+        return None;
+    }
     let image = image::load_from_memory(&octets).ok()?.into_rgba8();
     let (largeur, hauteur) = image.dimensions();
     Some(Decodee {
@@ -223,12 +256,31 @@ mod tests {
         );
     }
 
+    /// Audit du 2026-12-22, défaut C6 : 40 000 pixels de large, 1 de haut.
+    #[test]
+    fn une_image_demesuree_n_est_pas_decodee() {
+        let dossier = tempfile::tempdir().unwrap();
+        let chemin = dossier.path().join("large.png");
+        image::GrayImage::new(40_000, 1)
+            .save_with_format(&chemin, image::ImageFormat::Png)
+            .unwrap();
+        assert!(decoder(&chemin, u32::MAX).is_none());
+        // Un PNG sous un nom en `.jpg` : c'est le contenu qui compte.
+        let chemin = dossier.path().join("ordinaire.jpg");
+        ecrire_png(&chemin);
+        assert!(decoder(&chemin, 2).is_some(), "une image ordinaire passe");
+        assert!(
+            decoder(&chemin, 1).is_none(),
+            "refusée par la carte graphique"
+        );
+    }
+
     #[test]
     fn un_fichier_absent_n_est_signale_qu_une_fois() {
         // On ne veut pas tenter d'ouvrir un fichier manquant à chaque image
         // dessinée — 60 fois par seconde et par carte.
         let dossier = tempfile::tempdir().unwrap();
-        assert!(decoder(&dossier.path().join("jamais-vu.jpg")).is_none());
+        assert!(decoder(&dossier.path().join("jamais-vu.jpg"), u32::MAX).is_none());
     }
 
     #[test]

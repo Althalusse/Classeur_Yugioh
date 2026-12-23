@@ -32,6 +32,8 @@
 //! typiquement `Projet Python/V1.0.3` ou `Projet Python/V1.0.4`.
 
 #![forbid(unsafe_code)]
+// Les tests fabriquent leurs bases à la main (cf. `clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -501,12 +503,20 @@ fn afficher_comptages(cardinfo: &Path) -> anyhow::Result<()> {
         .collect::<std::result::Result<_, _>>()?;
 
     for table in tables {
-        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |r| {
-            r.get(0)
-        })?;
+        let n: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM {}", nom_de_table(&table)),
+            [],
+            |r| r.get(0),
+        )?;
         println!("        {table:<22} {n:>7}");
     }
     Ok(())
+}
+
+/// Un nom de table lu dans une base, prêt à entrer dans une requête : entre
+/// guillemets, les siens doublés.
+fn nom_de_table(nom: &str) -> String {
+    format!("\"{}\"", nom.replace('"', "\"\""))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -898,7 +908,7 @@ fn cmd_raretes(installation: &Path, args: &[String]) -> anyhow::Result<bool> {
         if !db.is_file() {
             continue;
         }
-        let mut conn = rusqlite::Connection::open(&db)?;
+        let mut conn = connexion::ouvrir_directe(&db)?;
         let rapport = raretes::analyser(&conn, &reference)?;
         total_lignes += rapport.lues;
         for (libelle, n) in &rapport.inconnues {
@@ -1059,7 +1069,7 @@ fn cmd_noms_fr(installation: &Path, args: &[String]) -> anyhow::Result<bool> {
         if seul.as_deref().is_some_and(|c| c != code) {
             continue;
         }
-        let mut conn = rusqlite::Connection::open(paths.classeur_db(&code))?;
+        let mut conn = connexion::ouvrir_directe(paths.classeur_db(&code))?;
         let r = ygo_app::noms_fr::analyser(&conn, &index)?;
         println!(
             "{:10} {:>6} {:>8} {:>8} {:>11} {:>12}",
@@ -1125,9 +1135,13 @@ async fn cmd_numeros_absents(installation: &Path, args: &[String]) -> anyhow::Re
         if seul.as_deref().is_some_and(|c| c != code) {
             continue;
         }
+        let mode = if corriger {
+            ygo_app::numeros_absents::Mode::Demande
+        } else {
+            ygo_app::numeros_absents::Mode::Simulation
+        };
         let issue =
-            match ygo_app::numeros_absents::completer(&paths, &client, &code, &raretes, corriger)
-                .await
+            match ygo_app::numeros_absents::completer(&paths, &client, &code, &raretes, mode).await
             {
                 Ok(i) => i,
                 Err(e) => {
@@ -1151,6 +1165,14 @@ async fn cmd_numeros_absents(installation: &Path, args: &[String]) -> anyhow::Re
                 "{code:10} numéros déduits : {} confirmé(s) par Yugipedia, {} corrigé(s) d'après elle",
                 bilan.confirmes, bilan.renumerotes
             );
+        }
+        if bilan.suspendus > 0 {
+            println!(
+                "{code:10} {} numéros proposés par Yugipedia — trop pour ce classeur, aucun \
+                 n'est ajouté ; la page est à vérifier",
+                bilan.suspendus
+            );
+            continue;
         }
         if bilan.absents == 0 && bilan.images == 0 {
             println!("{code:10} complet");
@@ -1192,7 +1214,9 @@ async fn cmd_numeros_absents(installation: &Path, args: &[String]) -> anyhow::Re
         // Les tirages en variante des numéros ajoutés — maintenant ou lors
         // d'un passage précédent — passent par la passe artworks.
         if corriger && (!bilan.ajouts.is_empty() || bilan.images > 0) {
-            match ygo_app::creation::completer_artworks(&paths, &client, &code, &raretes).await {
+            match ygo_app::creation::completer_artworks(&paths, &client, &code, &raretes, mode)
+                .await
+            {
                 Ok(_) => println!("    passe artworks refaite"),
                 Err(e) => println!("    passe artworks : {e}"),
             }
@@ -2095,8 +2119,14 @@ async fn cmd_simuler_numeros(installation: &Path, args: &[String]) -> anyhow::Re
                 continue;
             }
         };
-        let issue =
-            ygo_app::numeros_absents::completer(&essai, &client, code, &raretes, true).await;
+        let issue = ygo_app::numeros_absents::completer(
+            &essai,
+            &client,
+            code,
+            &raretes,
+            ygo_app::numeros_absents::Mode::Demande,
+        )
+        .await;
         let bilan = match issue {
             Ok(ygo_app::numeros_absents::Issue::Fait(b)) => b,
             Ok(ygo_app::numeros_absents::Issue::PageIntrouvable) => {
@@ -2121,7 +2151,8 @@ async fn cmd_simuler_numeros(installation: &Path, args: &[String]) -> anyhow::Re
                 continue;
             }
         };
-        let passe = creation::completer_artworks(&essai, &client, code, &raretes).await;
+        let mode = ygo_app::numeros_absents::Mode::Demande;
+        let passe = creation::completer_artworks(&essai, &client, code, &raretes, mode).await;
         let (illustrations, remarque) = match &passe {
             Ok(a) => (a.bilan.illustrations.to_string(), String::new()),
             Err(e) => (
@@ -2295,7 +2326,7 @@ fn cmd_etats_defaut(installation: &Path, args: &[String]) -> anyhow::Result<bool
         if !db.is_file() {
             continue;
         }
-        let mut conn = rusqlite::Connection::open(&db)?;
+        let mut conn = connexion::ouvrir_directe(&db)?;
         let defauts = ygo_app::exemplaires::Defauts::charger(&paths, &conn);
         let c = ygo_app::exemplaires::completer_classeur(&mut conn, &defauts, corriger)?;
         if c.possedees == 0 {
@@ -2379,7 +2410,7 @@ fn cmd_images_tirage(installation: &Path, args: &[String]) -> anyhow::Result<boo
         if !db.is_file() {
             continue;
         }
-        let mut conn = rusqlite::Connection::open(&db)?;
+        let mut conn = connexion::ouvrir_directe(&db)?;
         let r = images_tirage::analyser(&conn, &cardinfo, &reference)?;
         println!(
             "{:10} {:>6} {:>7} {:>6} {:>8} {:>8} {:>8} {:>7} {:>7}",
@@ -2676,7 +2707,7 @@ fn cmd_doublons(installation: &Path, args: &[String]) -> anyhow::Result<bool> {
         if !db.is_file() {
             continue;
         }
-        let mut conn = rusqlite::Connection::open(&db)?;
+        let mut conn = connexion::ouvrir_directe(&db)?;
         let rapport = doublons::analyser(&conn, &reference)?;
         if rapport.vide() && rapport.bloquees.is_empty() && rapport.sans_temoin.is_empty() {
             continue;
@@ -2952,9 +2983,11 @@ fn tables_de(conn: &rusqlite::Connection) -> anyhow::Result<Vec<String>> {
 }
 
 fn compter(conn: &rusqlite::Connection, table: &str) -> Option<i64> {
-    conn.query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |r| {
-        r.get(0)
-    })
+    conn.query_row(
+        &format!("SELECT count(*) FROM {}", nom_de_table(table)),
+        [],
+        |r| r.get(0),
+    )
     .ok()
 }
 
@@ -2987,7 +3020,7 @@ async fn cmd_overframe(base: &Path, args: &[String]) -> anyhow::Result<bool> {
     );
 
     let client = ygo_sources::ClientHttp::new()?;
-    let mut conn = rusqlite::Connection::open(base)?;
+    let mut conn = connexion::ouvrir_directe(base)?;
     let horodatage = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let tx = conn.transaction()?;
 
@@ -3163,7 +3196,7 @@ async fn cmd_artworks(classeur: &Path, args: &[String]) -> anyhow::Result<bool> 
     let detail = args.iter().any(|a| a == "--detail");
 
     let client = ygo_sources::ClientHttp::new()?;
-    let mut conn = rusqlite::Connection::open(classeur)?;
+    let mut conn = connexion::ouvrir_directe(classeur)?;
     let tx = conn.transaction()?;
 
     // L'état d'avant, pour dire ligne par ligne ce que la passe a changé.
@@ -3182,7 +3215,8 @@ async fn cmd_artworks(classeur: &Path, args: &[String]) -> anyhow::Result<bool> 
         "Raretés  : {} entrée(s) dans rarity_config.json",
         raretes.len()
     );
-    let issue = artworks::passe(&tx, &client, &langue, &raretes).await?;
+    let mode = ygo_app::numeros_absents::Mode::Demande;
+    let issue = artworks::passe(&tx, &client, &langue, &raretes, mode).await?;
     println!();
     let succes = match &issue {
         artworks::Issue::Fait {
@@ -3530,8 +3564,7 @@ async fn cmd_importer(
         println!();
     }
 
-    let bases = ygo_app::import::bases_pour(&paths, &lignes);
-    let rapport = ygo_app::import::planifier(&lignes, &bases);
+    let rapport = ygo_app::import::analyser(&paths, &lignes);
 
     println!(
         "{} appariée(s), {} refusée(s) — {} ligne(s) de classeur à écrire",
@@ -3601,8 +3634,27 @@ async fn cmd_importer(
         }
     }
 
+    if !rapport.changements.is_empty() {
+        println!(
+            "\n{} quantité(s) changent, dont {} à la baisse{}",
+            rapport.changements.len(),
+            rapport.baisses(),
+            if detail { " :" } else { "" }
+        );
+        // Les baisses se montrent toujours : ce sont elles qui enlèvent.
+        for c in rapport.changements.iter().filter(|c| detail || c.baisse()) {
+            println!(
+                "  {} {} : {} → {} — {}",
+                c.classeur, c.code, c.avant, c.apres, c.nom
+            );
+        }
+    }
+
     if ecrire {
         let bilan = ygo_app::import::appliquer(&paths, &rapport)?;
+        if let Some(dossier) = &bilan.sauvegarde {
+            println!("\nClasseurs copiés avant l'import : {}", dossier.display());
+        }
         println!(
             "\n{} ligne(s) écrite(s) dans {} classeur(s) : {}",
             bilan.ecrites,

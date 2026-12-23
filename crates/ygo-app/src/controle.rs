@@ -197,7 +197,10 @@ pub async fn complet(
         Err(e) => bilan.echecs.push(format!("noms FR — {e}")),
     }
 
-    let partout = crate::numeros_absents::partout(paths, client, reference).await;
+    // Prudent : le bouton répare, il ne demande pas d'ajouter des centaines de
+    // cartes. La sauvegarde est faite en tête.
+    let mode = crate::numeros_absents::Mode::Prudent;
+    let partout = crate::numeros_absents::partout(paths, client, reference, mode).await;
     bilan.numeros = partout.numeros;
     bilan.introuvables = partout.introuvables;
     bilan.illustrations = partout.illustrations;
@@ -207,6 +210,11 @@ pub async fn complet(
         bilan.echecs.push(format!(
             "Yugipedia : {} classeur(s) non vérifié(s) — à relancer plus tard",
             partout.echecs
+        ));
+    }
+    for (code, numeros) in &partout.suspendus {
+        bilan.echecs.push(format!(
+            "{code} : {numeros} numéros proposés par Yugipedia, trop pour être sûrs — non ajoutés"
         ));
     }
     touches.extend(partout.touches);

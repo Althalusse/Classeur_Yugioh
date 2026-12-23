@@ -53,6 +53,20 @@
 //! comme les autres, **marqué** ([`crate::numeros_deduits`]). Avant de
 //! chercher les absents, chaque marque est confrontée à la Set list du jour :
 //! un numéro que Yugipedia a publié perd sa marque, ou change pour le vrai.
+//!
+//! # Une page que tout le monde peut modifier — 2026-12-22
+//!
+//! L'audit a fait passer un classeur d'une ligne à 1 502 avec une page
+//! vandalisée : de vraies cartes, sous des numéros inventés. Trois garde-fous :
+//!
+//! - un numéro doit avoir la **forme** de ceux du set (`fin_de_numero`) ;
+//! - un set ne compte pas plus de [`NUMEROS_MAX`] numéros, et une passe que
+//!   personne n'a demandée n'ajoute pas à un classeur plus de cartes qu'il n'en
+//!   a déjà ([`ajout_plausible`]) : elle le dit et laisse le choix. La passe
+//!   artworks, qui crée les tirages manquants d'après la même page, suit la même
+//!   règle en lignes ([`lignes_plausibles`]) ;
+//! - les classeurs sont copiés avant ([`crate::sauvegardes`]), par ceux qui
+//!   lancent la passe sur tous.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -63,6 +77,91 @@ use ygo_sources::yugipedia::{EntreeSetList, Fiche};
 
 use crate::creation::LigneClasseur;
 use crate::error::Result;
+
+/// Numéros qu'un set peut compter. Le plus gros de la base, MP25, en a 450.
+pub const NUMEROS_MAX: usize = 1000;
+
+/// Lignes qu'un classeur peut compter. Le plus gros de la collection réelle,
+/// `RA04`, en a 986.
+pub const LIGNES_MAX: usize = 5000;
+
+/// Ajout en dessous duquel une passe automatique ne se pose pas de question :
+/// un set entier de booster, tout juste publié.
+pub const AJOUT_SANS_DEMANDER: usize = 150;
+
+/// Raretés retenues pour un numéro. Le plus relevé est 7 (`RA05`).
+const TIRAGES_MAX: usize = 40;
+
+/// Ce que la complétion a le droit de faire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Rien écrire : dire ce qu'elle ferait.
+    Simulation,
+    /// Écrire, sauf un ajout démesuré : la passe tourne toute seule, personne
+    /// n'est là pour répondre.
+    Prudent,
+    /// Écrire tout ce que la page liste : l'utilisateur l'a demandé.
+    Demande,
+}
+
+impl Mode {
+    /// La passe écrit-elle ?
+    #[must_use]
+    pub fn ecrit(self) -> bool {
+        self != Self::Simulation
+    }
+}
+
+/// Ajouter `absents` numéros à un classeur qui en a `presents` : est-ce
+/// croyable, ou la page est-elle à regarder d'abord ? — fonction **pure**.
+///
+/// ```
+/// use ygo_app::numeros_absents::{ajout_plausible, Mode};
+/// // Un booster publié depuis : 95 numéros sur 100 manquaient.
+/// assert!(ajout_plausible(95, 5, Mode::Prudent));
+/// // L'essai de l'audit : 1 501 numéros pour un classeur d'une ligne.
+/// assert!(!ajout_plausible(1501, 1, Mode::Demande));
+/// // Beaucoup, mais possible : seulement si l'utilisateur le demande.
+/// assert!(!ajout_plausible(400, 50, Mode::Prudent));
+/// assert!(ajout_plausible(400, 50, Mode::Demande));
+/// ```
+#[must_use]
+pub fn ajout_plausible(absents: usize, presents: usize, mode: Mode) -> bool {
+    raisonnable(absents, presents, NUMEROS_MAX, mode)
+}
+
+/// La même question pour des **lignes** : les tirages que la passe artworks veut
+/// créer dans un classeur qui a déjà `presentes` lignes.
+///
+/// ```
+/// use ygo_app::numeros_absents::{lignes_plausibles, Mode};
+/// assert!(lignes_plausibles(300, 400, Mode::Prudent));
+/// assert!(!lignes_plausibles(4000, 100, Mode::Prudent));
+/// assert!(!lignes_plausibles(18_000, 450, Mode::Demande));
+/// ```
+#[must_use]
+pub fn lignes_plausibles(ajoutees: usize, presentes: usize, mode: Mode) -> bool {
+    raisonnable(ajoutees, presentes, LIGNES_MAX, mode)
+}
+
+/// Pas plus de `maximum` en tout, et, sans demande, pas plus que l'existant.
+fn raisonnable(ajoutes: usize, presents: usize, maximum: usize, mode: Mode) -> bool {
+    ajoutes.saturating_add(presents) <= maximum
+        && (mode != Mode::Prudent || ajoutes <= AJOUT_SANS_DEMANDER.max(presents))
+}
+
+/// Ce qui suit le préfixe a-t-il la forme d'une fin de numéro ?
+///
+/// Relevé sur les 325 416 tirages de la base : quatre signes au plus après la
+/// région, trois chiffres au plus (`JP001`, `ENJ01`, `KRTKN1`, `DE10K`,
+/// `JP0??`).
+fn fin_de_numero(reste: &str) -> bool {
+    (1..=6).contains(&reste.len())
+        && reste.bytes().filter(u8::is_ascii_digit).count() <= 3
+        && reste
+            .bytes()
+            .all(|o| o.is_ascii_alphanumeric() || o == b'?')
+}
 
 /// Un numéro absent du classeur, tel que la Set list le décrit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +249,9 @@ pub struct Bilan {
     pub renumerotes: usize,
     /// Marques reposées ou retirées sans changer de numéro.
     pub marques: usize,
+    /// Numéros que la Set list propose et qui n'ont **pas** été ajoutés, parce
+    /// qu'ils sont trop nombreux pour être sûrs ([`ajout_plausible`]).
+    pub suspendus: usize,
 }
 
 impl Bilan {
@@ -201,7 +303,8 @@ pub fn prefixe_numero(set_code: &str) -> String {
 /// Les numéros de la Set list absents du classeur — fonction **pure**.
 ///
 /// Seuls comptent les numéros du préfixe du classeur : une page qui mêlerait
-/// plusieurs régions ne doit pas faire entrer des codes étrangers.
+/// plusieurs régions ne doit pas faire entrer des codes étrangers. Et ceux qui
+/// en ont la forme (`fin_de_numero`).
 #[must_use]
 pub fn absents(
     entrees: &[EntreeSetList],
@@ -211,7 +314,8 @@ pub fn absents(
     let mut par_numero: BTreeMap<String, Absent> = BTreeMap::new();
     for e in entrees {
         let numero = e.numero.trim().to_uppercase();
-        if numero.is_empty() || !numero.starts_with(prefixe) || presents.contains(&numero) {
+        let du_set = numero.strip_prefix(prefixe).is_some_and(fin_de_numero);
+        if !du_set || presents.contains(&numero) {
             continue;
         }
         let absent = par_numero.entry(numero.clone()).or_insert_with(|| Absent {
@@ -226,7 +330,7 @@ pub fn absents(
                 continue;
             }
             let tirage = (rarete.to_owned(), ext);
-            if !absent.tirages.contains(&tirage) {
+            if absent.tirages.len() < TIRAGES_MAX && !absent.tirages.contains(&tirage) {
                 absent.tirages.push(tirage);
             }
         }
@@ -577,7 +681,7 @@ fn numeros_presents(conn: &Connection) -> Result<HashSet<String>> {
     Ok(numeros.into_iter().collect())
 }
 
-/// Cherche — et, si `ecrire`, ajoute — les numéros absents d'un classeur.
+/// Cherche — et ajoute, selon le `mode` — les numéros absents d'un classeur.
 ///
 /// Réseau : la page et la Set list (en cache trente jours, la passe artworks
 /// les a souvent lues juste avant), plus une requête pour cinquante noms à
@@ -592,11 +696,11 @@ pub async fn completer(
     client: &ygo_sources::ClientHttp,
     code: &str,
     raretes: &Priorites,
-    ecrire: bool,
+    mode: Mode,
 ) -> Result<Issue> {
     // Lecture du classeur, connexion refermée avant le réseau.
     let (inventaire, set_name, presents, marques) = {
-        let conn = Connection::open(paths.classeur_db(code))?;
+        let conn = ygo_db::connexion::ouvrir_directe(paths.classeur_db(code))?;
         let (inventaire, set_name) = crate::artworks::lire_inventaire(&conn)?;
         (
             inventaire,
@@ -618,7 +722,7 @@ pub async fn completer(
         presents: &presents,
         marques: &marques,
     };
-    completer_depuis(paths, client, &cible, &classeur, raretes, ecrire).await
+    completer_depuis(paths, client, &cible, &classeur, raretes, mode).await
 }
 
 /// Remplit un classeur **vide** d'après la Set list de son set : chaque
@@ -650,7 +754,7 @@ pub async fn remplir(
         presents: &presents,
         marques: &marques,
     };
-    completer_depuis(paths, client, &cible, &classeur, raretes, true).await
+    completer_depuis(paths, client, &cible, &classeur, raretes, Mode::Demande).await
 }
 
 /// Le classeur que [`completer_depuis`] complète.
@@ -675,14 +779,14 @@ struct Classeur<'a> {
 }
 
 /// Le cœur de [`completer`] et de [`remplir`] : la Set list lue, les numéros
-/// absents décidés, écrits si `ecrire`, puis complétés et illustrés.
+/// absents décidés, écrits si le `mode` le permet, puis complétés et illustrés.
 async fn completer_depuis(
     paths: &Paths,
     client: &ygo_sources::ClientHttp,
     cible: &Cible<'_>,
     classeur: &Classeur<'_>,
     raretes: &Priorites,
-    ecrire: bool,
+    mode: Mode,
 ) -> Result<Issue> {
     use crate::numeros_deduits;
     use ygo_sources::yugipedia::{self, artwork};
@@ -738,9 +842,17 @@ async fn completer_depuis(
             "numéro déduit non corrigé : le numéro visé est déjà au classeur");
     }
 
-    let manquants = absents(&entrees, &presents, &prefixe);
+    let mut manquants = absents(&entrees, &presents, &prefixe);
+    let mut suspendus = 0;
+    if !ajout_plausible(manquants.len(), presents.len(), mode) {
+        suspendus = manquants.len();
+        tracing::warn!(classeur = %code, numeros = suspendus, presents = presents.len(),
+            "Yugipedia propose trop de numéros pour ce classeur — aucun n'est ajouté");
+        manquants.clear();
+    }
     let mut bilan = Bilan {
         absents: manquants.len(),
+        suspendus,
         // Lu sur l'inventaire d'avant l'écriture : les numéros ajoutés ici
         // n'en font pas partie, la passe qui suit leur ajout s'en occupe.
         illustrations_a_reprendre: crate::artworks::illustrations_a_reprendre(
@@ -790,11 +902,11 @@ async fn completer_depuis(
         .collect();
     bilan.deduits = a_marquer.len();
 
-    if !ecrire {
+    if !mode.ecrit() {
         return Ok(Issue::Fait(bilan));
     }
     let conn = {
-        let mut conn = Connection::open(paths.classeur_db(code))?;
+        let mut conn = ygo_db::connexion::ouvrir_directe(paths.classeur_db(code))?;
         numeros_deduits::appliquer(&mut conn, &plan)?;
         if !a_ecrire.is_empty() {
             ecrire_lignes(&mut conn, &a_ecrire)?;
@@ -913,7 +1025,7 @@ pub async fn attester_raretes(
 
     let chemin = paths.classeur_db(code);
     let (lignes, set_name, code_reference) = {
-        let conn = Connection::open(&chemin)?;
+        let conn = ygo_db::connexion::ouvrir_directe(&chemin)?;
         let lignes = r::lignes_a_juger(&conn)?;
         let (inventaire, set_name) = crate::artworks::lire_inventaire(&conn)?;
         (
@@ -1310,6 +1422,10 @@ pub struct Partout {
     pub renumerotes: usize,
     /// Classeurs modifiés — leurs images sont à télécharger.
     pub touches: Vec<String>,
+    /// Classeurs auxquels Yugipedia proposait trop d'ajouts pour qu'on les
+    /// fasse sans demander, et combien : des numéros ([`ajout_plausible`]) ou
+    /// des tirages ([`lignes_plausibles`]).
+    pub suspendus: Vec<(String, usize)>,
 }
 
 /// Complète tous les classeurs de l'installation, et refait la passe
@@ -1360,10 +1476,15 @@ pub struct Partout {
 ///
 /// Un classeur en échec (Yugipedia indisponible, page introuvable) est
 /// journalisé et sauté : il ne prive pas les autres.
+///
+/// `mode` : [`Mode::Demande`] pour le bouton des Options, [`Mode::Prudent`]
+/// quand la passe suit une mise à jour ou un contrôle. L'appelant a copié les
+/// classeurs avant ([`crate::sauvegardes::avant`]).
 pub async fn partout(
     paths: &Paths,
     client: &ygo_sources::ClientHttp,
     raretes: &Priorites,
+    mode: Mode,
 ) -> Partout {
     let mut bilan = Partout::default();
     for code in paths.classeurs_existants() {
@@ -1386,7 +1507,8 @@ pub async fn partout(
                 }
             };
         bilan.noms_regionaux += regional;
-        let (touche, passe) = numeros_et_passe(paths, client, &code, raretes, &mut bilan).await;
+        let (touche, passe) =
+            numeros_et_passe(paths, client, &code, raretes, mode, &mut bilan).await;
         let mut touche = touche || regional > 0;
         // Les raretés que personne n'atteste : la passe refaite les a déjà
         // jugées ; sinon c'est ici. Rien à juger, rien à lire.
@@ -1430,9 +1552,10 @@ async fn numeros_et_passe(
     client: &ygo_sources::ClientHttp,
     code: &str,
     raretes: &Priorites,
+    mode: Mode,
     bilan: &mut Partout,
 ) -> (bool, bool) {
-    let issue = match completer(paths, client, code, raretes, true).await {
+    let issue = match completer(paths, client, code, raretes, mode).await {
         Ok(Issue::Fait(b)) => b,
         Ok(_) => return (false, false),
         Err(e) => {
@@ -1441,6 +1564,9 @@ async fn numeros_et_passe(
             return (false, false);
         }
     };
+    if issue.suspendus > 0 {
+        bilan.suspendus.push((code.to_owned(), issue.suspendus));
+    }
     bilan.introuvables += issue.introuvables.len();
     bilan.deduits += issue.deduits;
     bilan.confirmes += issue.confirmes;
@@ -1464,8 +1590,13 @@ async fn numeros_et_passe(
     bilan.numeros += issue.ajouts.len();
     bilan.lignes += issue.lignes();
     let (illustrations, artworks, retirees, passe) =
-        match crate::creation::completer_artworks(paths, client, code, raretes).await {
+        match crate::creation::completer_artworks(paths, client, code, raretes, mode).await {
             Ok(apres) => {
+                if apres.bilan.suspendues > 0 {
+                    bilan
+                        .suspendus
+                        .push((code.to_owned(), apres.bilan.suspendues));
+                }
                 bilan.galerie += apres.galerie;
                 bilan.raretes_ecartees += apres.raretes_non_attestees;
                 bilan.raretes_a_verifier += apres.raretes_a_verifier;
@@ -1583,6 +1714,25 @@ mod tests {
                 ("Grand Master Rare".to_owned(), 1),
             ]
         );
+    }
+
+    /// Les formes réelles passent toutes, y compris les rares ; le reste non.
+    #[test]
+    fn seule_une_fin_de_numero_en_est_une() {
+        for juste in ["001", "J01", "KN1", "TKN1", "10K", "0??", "S10", "A001"] {
+            assert!(fin_de_numero(juste), "{juste}");
+        }
+        for faux in [
+            "",
+            "0001",
+            "001-2",
+            " N'IMPORTE QUOI",
+            "é12",
+            "ABCDEFG",
+            "1.2",
+        ] {
+            assert!(!fin_de_numero(faux), "{faux}");
+        }
     }
 
     #[test]

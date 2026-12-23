@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
+use ygo_sources::http::MAX_IMAGE;
 use ygo_sources::ClientHttp;
 
 use crate::cache::{est_placeholder, SignaturePlaceholder};
@@ -182,7 +183,15 @@ impl<'a> Telechargeur<'a> {
     /// Le quota de l'hôte est attendu par `get_ok` lui-même, avant chaque
     /// envoi : l'attendre ici aussi coûtait deux créneaux par image
     /// (2,2 s chez Yugipedia au lieu de 1,1 — mesuré le 2026-10-01).
+    ///
+    /// Une adresse d'un autre hôte que les deux sources d'images n'est pas
+    /// demandée : elle vient d'un classeur ou d'une base, donc peut-être d'un
+    /// tiers ([`ygo_sources::http::hote_d_image`]).
     async fn tenter(&self, url: &str, destination: &Path) -> bool {
+        if !ygo_sources::http::hote_d_image(url) {
+            tracing::warn!(url, "image d'un hôte inconnu : pas demandée");
+            return false;
+        }
         // Une seule requête Yugipedia en vol (API etiquette MediaWiki) : le
         // jeton est gardé jusqu'à la fin de la lecture du corps. Les autres
         // hôtes gardent le parallélisme.
@@ -195,17 +204,14 @@ impl<'a> Telechargeur<'a> {
             }
         };
 
-        let mut octets = Vec::new();
-        let mut flux = reponse.bytes_stream();
-        while let Some(morceau) = flux.next().await {
-            match morceau {
-                Ok(m) => octets.extend_from_slice(&m),
-                Err(e) => {
-                    tracing::debug!(url, erreur = %e, "flux interrompu");
-                    return false;
-                }
+        let lecture = ygo_sources::http::lire_corps(url, reponse, MAX_IMAGE).await;
+        let octets = match lecture {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::debug!(url, erreur = %e, "flux interrompu");
+                return false;
             }
-        }
+        };
 
         // Le contrôle de taille vient AVANT l'écriture : une page d'erreur
         // rendue en 200 OK ne doit pas écraser un fichier valide.
@@ -306,6 +312,45 @@ mod tests {
         let cible = tmp.path().join("sans_extension");
         ecrire_atomique(&cible, b"x").unwrap();
         assert_eq!(std::fs::read(&cible).unwrap(), b"x");
+    }
+
+    /// Audit du 2026-12-22 : l'adresse d'une image peut venir d'un classeur
+    /// écrit par un tiers. Un hôte inconnu n'est pas contacté du tout — ici un
+    /// serveur local, joint sous un nom qui n'est pas celui des essais.
+    #[tokio::test]
+    async fn un_hote_inconnu_n_est_pas_contacte() {
+        use std::io::Read as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ecoute.local_addr().unwrap().port();
+        let visites = Arc::new(AtomicUsize::new(0));
+        let compteur = Arc::clone(&visites);
+        std::thread::spawn(move || {
+            for flux in ecoute.incoming() {
+                compteur.fetch_add(1, Ordering::SeqCst);
+                let mut tampon = [0_u8; 1024];
+                let _ = flux.map(|mut f| f.read(&mut tampon));
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let client = ClientHttp::new().unwrap();
+        let telechargeur = Telechargeur::nouveau(&client, &tmp.path().join("notfound.jpg"));
+        let destination = tmp.path().join("x.png");
+        let cible = Cible {
+            url_primaire: format!("http://localhost:{port}/x.png"),
+            url_repli: Some(format!("https://localhost:{port}/x.png")),
+            destination: destination.clone(),
+        };
+        assert!(!telechargeur.une(&cible).await);
+        assert_eq!(
+            visites.load(Ordering::SeqCst),
+            0,
+            "aucune connexion ouverte"
+        );
+        assert!(!destination.exists());
     }
 
     #[test]

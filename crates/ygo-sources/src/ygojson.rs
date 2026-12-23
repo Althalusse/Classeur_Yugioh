@@ -41,7 +41,7 @@
 //! fichier. Elles se testent donc sur une poignée d'octets de JSON, ce que le
 //! Python ne permettait pas.
 
-use std::io::BufReader;
+use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -51,9 +51,10 @@ use ygo_core::modele::{
     CartesParsees, LigneCarte, LigneImage, LigneLocale, LigneSet, LigneTexte, SetsParses,
     TirageBrut,
 };
+use ygo_core::surete::{nom_lisible, numero_propre};
 
 use crate::error::{Result, SourceError};
-use crate::http::{ClientHttp, DELAI_TELECHARGEMENT};
+use crate::http::{ClientHttp, DELAI_TELECHARGEMENT, MAX_ARCHIVE};
 
 /// Archive agrégée du projet YGOJSON.
 pub const YGOJSON_URL: &str =
@@ -64,6 +65,10 @@ pub const YGOJSON_URL: &str =
 /// Même valeur que le `chunk_size=131072` du Python — il n'y a pas de raison
 /// de s'en écarter, et cela garde les journaux de progression comparables.
 const TAILLE_BLOC: usize = 131_072;
+
+/// Taille décompressée au-delà de laquelle une entrée de l'archive n'est plus
+/// lue : deux gigaoctets. L'archive entière en fait 235 Mo (2026-12-22).
+const MAX_ENTREE: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Correspondance des codes de rareté YGOJSON vers les libellés Scanflip.
 ///
@@ -324,6 +329,12 @@ pub async fn telecharger_archive(
     let mut flux = reponse.bytes_stream();
     while let Some(bloc) = flux.next().await {
         let bloc = bloc.map_err(|e| SourceError::reseau(YGOJSON_URL, e))?;
+        if recus + bloc.len() as u64 > MAX_ARCHIVE {
+            return Err(SourceError::TropVolumineux {
+                url: YGOJSON_URL.to_owned(),
+                maximum: MAX_ARCHIVE,
+            });
+        }
         sortie
             .write_all(&bloc)
             .await
@@ -376,7 +387,11 @@ pub fn ouvrir_archive(chemin: &Path) -> Result<Archive> {
 impl Archive {
     /// Noms des entrées de l'archive.
     pub fn entrees(&self) -> Vec<String> {
-        self.zip.file_names().map(str::to_owned).collect()
+        self.zip
+            .file_names()
+            .filter_map(std::result::Result::ok)
+            .map(std::borrow::Cow::into_owned)
+            .collect()
     }
 
     /// Nom de la première entrée dont le chemin se termine par `suffixe`.
@@ -387,8 +402,9 @@ impl Archive {
     pub fn trouver(&self, suffixe: &str) -> Option<String> {
         self.zip
             .file_names()
+            .filter_map(std::result::Result::ok)
             .find(|n| n.ends_with(suffixe))
-            .map(str::to_owned)
+            .map(std::borrow::Cow::into_owned)
     }
 
     /// Désérialise une entrée JSON **en flux**.
@@ -396,12 +412,16 @@ impl Archive {
     /// Le décompresseur alimente directement `serde_json` : le texte JSON
     /// n'existe jamais en entier en mémoire, seules les valeurs typées sont
     /// construites.
+    ///
+    /// La lecture s'arrête à `MAX_ENTREE` octets décompressés : une archive
+    /// de quelques mégaoctets peut en contenir des milliards. Le JSON coupé est
+    /// alors illisible, et l'erreur le dit.
     pub fn lire_entree<T: serde::de::DeserializeOwned>(&mut self, nom: &str) -> Result<T> {
         let entree = self
             .zip
             .by_name(nom)
             .map_err(|e| SourceError::Archive(format!("entrée `{nom}` : {e}")))?;
-        let lecteur = BufReader::with_capacity(TAILLE_BLOC, entree);
+        let lecteur = BufReader::with_capacity(TAILLE_BLOC, entree.take(MAX_ENTREE));
         serde_json::from_reader(lecteur).map_err(|e| {
             SourceError::deserialisation(format!("{}#{nom}", self.chemin.display()), e)
         })
@@ -468,7 +488,7 @@ pub fn parse_cartes(brutes: Vec<CarteBrute>) -> CartesParsees {
         }
 
         for (langue, texte) in carte.text {
-            let nom = texte.name.unwrap_or_default();
+            let nom = nom_lisible(&texte.name.unwrap_or_default()).into_owned();
             if nom.is_empty() {
                 continue;
             }
@@ -533,15 +553,30 @@ pub fn parse_cartes(brutes: Vec<CarteBrute>) -> CartesParsees {
 ///   tirage, elle ne produit pas une rareté vide ;
 /// - le code de set complet n'est formé que si préfixe **et** suffixe sont
 ///   présents ; sinon c'est le suffixe seul, ou rien.
+///
+/// # Ce qui est nettoyé — 2026-12-22
+///
+/// Douze numéros du set MB01 finissent par un caractère invisible (U+202C) :
+/// `MB01-JP001` de YGOJSON n'était donc pas égal au `MB01-JP001` de Yugipedia.
+/// Chaque numéro passe par [`ygo_core::surete::numero_propre`] ; celui qui n'en
+/// a pas la forme est laissé vide, comme les tirages que YGOJSON donne sans
+/// numéro. Les noms de sets perdent leurs retours à la ligne et leurs marques
+/// invisibles.
 pub fn parse_sets(brutes: Vec<SetBrut>) -> SetsParses {
     let mut sortie = SetsParses::default();
+    let mut refuses = 0_usize;
 
     for set in brutes {
         if set.id.is_empty() {
             continue;
         }
         let uuid = set.id;
-        let nom = |cle: &str| set.name.get(cle).cloned().unwrap_or_default();
+        let nom = |cle: &str| {
+            set.name
+                .get(cle)
+                .map(|n| nom_lisible(n).into_owned())
+                .unwrap_or_default()
+        };
         let nom_en = nom("en");
 
         sortie.sets.push(LigneSet {
@@ -592,12 +627,14 @@ pub fn parse_sets(brutes: Vec<SetBrut>) -> SetsParses {
                     let locale = set.locales.get(cle_locale);
                     let prefixe = locale.and_then(|l| l.prefix.clone()).unwrap_or_default();
 
-                    let code_complet = if !prefixe.is_empty() && !entree.suffix.is_empty() {
-                        Some(format!("{prefixe}{}", entree.suffix))
-                    } else if !entree.suffix.is_empty() {
-                        Some(entree.suffix.clone())
-                    } else {
+                    // Un suffixe seul fait le numéro ; un préfixe seul, non.
+                    let code_complet = if entree.suffix.is_empty() {
                         None
+                    } else {
+                        let brut = format!("{prefixe}{}", entree.suffix);
+                        let propre = numero_propre(&brut).map(std::borrow::Cow::into_owned);
+                        refuses += usize::from(propre.is_none());
+                        propre
                     };
 
                     let url_tirage = locale.and_then(|l| url_de_tirage(l, &edition, &entree.id));
@@ -620,6 +657,12 @@ pub fn parse_sets(brutes: Vec<SetBrut>) -> SetsParses {
         }
     }
 
+    if refuses > 0 {
+        tracing::warn!(
+            tirages = refuses,
+            "YGOJSON : numéros illisibles laissés vides"
+        );
+    }
     sortie
 }
 
@@ -690,6 +733,34 @@ mod tests {
 
     fn sets(json: &str) -> SetsParses {
         parse_sets(serde_json::from_str(json).unwrap())
+    }
+
+    // ── Nettoyage ───────────────────────────────────────────────────────────
+
+    /// Les formes relevées dans la base réelle le 2026-12-22, et une fausse.
+    #[test]
+    fn les_numeros_et_les_noms_sont_nettoyes() {
+        let s = sets(
+            r#"[{"id":"s1","name":{"en":"\tMillennium Pack","ja":"一\n二"},
+                 "locales":{"jp":{"prefix":"MB01-JP"}},
+                 "contents":[{"locales":["jp"],"cards":[
+                   {"id":"i1","card":"c1","suffix":"001\u202c","rarity":"common"},
+                   {"id":"i2","card":"c2","suffix":"003\u202c\u202c","rarity":"common"},
+                   {"id":"i3","card":"c3","suffix":"É1","rarity":"common"},
+                   {"id":"i4","card":"c4","suffix":"","rarity":"common"}]}]}]"#,
+        );
+        let codes: Vec<Option<&str>> = s.tirages.iter().map(|t| t.set_code.as_deref()).collect();
+        assert_eq!(codes, [Some("MB01-JP001"), Some("MB01-JP003"), None, None]);
+        assert_eq!(s.sets[0].name_en, "Millennium Pack");
+        assert_eq!(s.sets[0].name_ja, "一 二");
+
+        let c =
+            cartes(r#"[{"id":"c1","text":{"en":{"name":"Kuri\u200bboh\u0007","effect":"a\nb"}}}]"#);
+        assert_eq!(c.textes[0].name, "Kuriboh");
+        assert_eq!(
+            c.textes[0].effect, "a\nb",
+            "le texte d'effet garde ses lignes"
+        );
     }
 
     // ── Table des raretés ───────────────────────────────────────────────────

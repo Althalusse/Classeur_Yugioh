@@ -1003,10 +1003,7 @@ pub fn retirer_ajout(paths: &Paths, classeur: &str, rowid: i64) -> Result<bool> 
         return Ok(false);
     }
     let conn = ygo_db::connexion::ouvrir(&chemin)?;
-    let n = conn.execute(
-        "DELETE FROM cards WHERE rowid = ?1 AND COALESCE(quantite,0) = 0",
-        [rowid],
-    )?;
+    let n = crate::possession::retirer_lignes(&conn, &[rowid])?.len();
     if n > 0 {
         // Le `rowid` d'une ligne retirée peut resservir : son choix part
         // avec elle.

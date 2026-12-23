@@ -409,7 +409,7 @@ pub fn poser(
     reference: &Priorites,
 ) -> Result<Rapport> {
     let cardinfo = ygo_db::connexion::ouvrir_lecture_seule(chemin_cardinfo)?;
-    let mut classeur = Connection::open(chemin_classeur)?;
+    let mut classeur = ygo_db::connexion::ouvrir_directe(chemin_classeur)?;
     let rapport = analyser(&classeur, &cardinfo, reference)?;
     if !rapport.a_poser.is_empty() {
         appliquer(&mut classeur, &rapport)?;
@@ -467,7 +467,7 @@ pub fn installation(
         if !chemin.is_file() {
             continue;
         }
-        let mut conn = match Connection::open(&chemin) {
+        let mut conn = match ygo_db::connexion::ouvrir_directe(&chemin) {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(classeur = %code, erreur = %e, "classeur illisible");

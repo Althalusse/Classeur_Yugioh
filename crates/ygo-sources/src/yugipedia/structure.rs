@@ -442,12 +442,23 @@ pub fn pages_complementaires(
         .collect()
 }
 
+/// Nombre de chiffres au-delà duquel un numéro n'en est plus un. Les vrais en
+/// ont trois au plus (`JP001`, relevé sur 325 416 tirages).
+const CHIFFRES_MAX: usize = 6;
+
 /// Le préfixe et les chiffres d'un numéro : `YAC1-JP001` → `("YAC1-JP",
-/// "001")`, préfixe en majuscules. `None` sans chiffres finaux, ou sans rien
-/// devant eux.
+/// "001")`, préfixe en majuscules. `None` sans chiffres finaux, sans rien
+/// devant eux, ou avec plus de [`CHIFFRES_MAX`] chiffres.
+///
+/// Cette dernière borne est de sécurité : le nombre de chiffres lu sur le wiki
+/// sert de largeur d'écriture à [`deduire_numeros`], et Rust s'arrête net
+/// au-delà de 65 535 (audit du 2026-12-22, défaut C4).
 fn decouper_numero(numero: &str) -> Option<(String, &str)> {
     let numero = numero.trim();
     let chiffres = numero.bytes().rev().take_while(u8::is_ascii_digit).count();
+    if chiffres > CHIFFRES_MAX {
+        return None;
+    }
     let debut = numero.len().checked_sub(chiffres)?;
     let (prefixe, chiffres) = (numero.get(..debut)?, numero.get(debut..)?);
     (!prefixe.is_empty() && !chiffres.is_empty()).then(|| (prefixe.to_uppercase(), chiffres))
@@ -622,6 +633,27 @@ mod tests {
             e[..70].iter().all(|x| !x.numero_deduit),
             "les vrais numéros ne bougent pas"
         );
+    }
+
+    /// Audit du 2026-12-22, défaut C4 : une ligne vandalisée au numéro de
+    /// 65 536 chiffres faisait s'arrêter l'application.
+    #[test]
+    fn un_numero_demesure_ne_deduit_rien_et_n_arrete_rien() {
+        for chiffres in [7, 20, 65_535, 65_536, 200_000] {
+            let mut e = vec![
+                EntreeSetList {
+                    numero: format!("YAC1-JP{}1", "0".repeat(chiffres - 1)),
+                    nom: "Carte 1".into(),
+                    ..EntreeSetList::default()
+                },
+                EntreeSetList {
+                    nom: "Dark Magician".into(),
+                    ..EntreeSetList::default()
+                },
+            ];
+            assert_eq!(deduire_numeros(&mut e), 0, "{chiffres} chiffres");
+            assert_eq!(e[1].numero, "");
+        }
     }
 
     #[test]

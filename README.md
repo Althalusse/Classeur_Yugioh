@@ -5,7 +5,7 @@ classeur : chaque tirage à sa place, avec sa rareté, son illustration et son
 édition, et pour chaque carte possédée, l'état de chaque exemplaire.
 
 Application de bureau pour **Windows**, écrite en **Rust** (interface egui).
-Version actuelle : **2.0.20**.
+Version actuelle : **2.0.21**.
 
 > Projet de fan, non officiel, sans lien avec Konami ni avec Cardmarket.
 > *Yu-Gi-Oh!* et les illustrations des cartes appartiennent à leurs ayants
@@ -87,7 +87,13 @@ Version actuelle : **2.0.20**.
 - **Statistiques**, **corbeille** (un classeur supprimé se restaure), **fiche
   de carte**.
 - **Mise à jour de la base** — un bandeau prévient quand une nouvelle version
-  des données est disponible ; elle se reconstruit en quelques secondes.
+  des données est disponible ; elle se reconstruit en quelques secondes. Les
+  classeurs sont ensuite réalignés dessus et sur Yugipedia (noms français,
+  raretés, images, cartes manquantes) ; vos quantités ne changent pas.
+- **Copies automatiques** — avant un import, une mise à jour de la base ou de
+  l'application, un réalignement sur Yugipedia ou un contrôle complet, vos
+  classeurs et vos réglages sont copiés dans le dossier `backups`, à côté de
+  l'exécutable. Pour revenir en arrière : [`LISEZ-MOI.md`](LISEZ-MOI.md).
 - **Les sets les plus récents** — un set sorti après la dernière base de
   référence (YGOJSON n'évolue plus depuis avril 2026) est tout de même proposé
   à la création. En TCG, marqué « via YGOPRODeck » : il est construit depuis
@@ -124,7 +130,9 @@ un bandeau propose de la voir et de l'installer : **rien ne se télécharge sans
 votre accord**. Le nouvel exécutable est vérifié — empreinte SHA-256 calculée
 par GitHub, et numéro de version inscrit dans le fichier, qui doit être celui
 annoncé —, vos classeurs sont sauvegardés, puis l'application redémarre. Vos
-classeurs, images et réglages ne sont pas touchés.
+quantités, images et réglages ne changent pas ; au premier démarrage d'une
+nouvelle version, les classeurs sont complétés d'après Yugipedia, après une
+nouvelle copie.
 
 Les versions de test (« pre-release ») ne sont proposées que si vous l'avez
 choisi dans Options › Application.
@@ -166,8 +174,8 @@ Le détail des six scripts et de l'emplacement des données est dans
 Chaque envoi sur ce dépôt est vérifié **sous Windows** par
 [GitHub Actions](.github/workflows/ci.yml) : formatage, `clippy -D warnings`
 (`unwrap()` et `expect()` interdits hors tests), plus de mille tests, la
-documentation, les licences des dépendances (GPLv3-compatibles) et les règles
-d'architecture.
+documentation, les licences des dépendances (GPLv3-compatibles), les failles
+publiées qui les touchent, et les règles d'architecture.
 
 Beaucoup de tests sont des **oracles** : ils comparent ce que produit
 l'application à ce que produisait la version Python d'origine sur une vraie

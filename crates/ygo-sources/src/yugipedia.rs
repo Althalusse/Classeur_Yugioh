@@ -192,33 +192,22 @@ fn trouver_ascii_insensible(foin: &[u8], aiguille: &[u8], depuis: usize) -> Opti
 /// assert_eq!(nettoyer("[[Damage {{=}} Reptile]]"), "Damage = Reptile");
 /// assert_eq!(nettoyer("A {{!}} B"), "A | B");
 /// ```
-pub fn nettoyer(texte: &str) -> String {
-    let texte = texte.replace("{{=}}", "=").replace("{{!}}", "|");
-    let sans_liens = regex_lien().replace_all(&texte, "$1");
-    html_escape::decode_html_entities(&sans_liens)
-        .chars()
-        .filter(|c| !invisible(*c))
-        .collect::<String>()
-        .trim()
-        .to_owned()
-}
-
-/// Un caractère de mise en forme **invisible** : marques de direction,
-/// espaces de largeur nulle, BOM.
 ///
-/// # Pourquoi — 2026-10-10
+/// # Les caractères invisibles — 2026-10-10
 ///
 /// La simulation sur 50 sets en a trouvé dans les Set lists :
 /// « `Sea Archiver\u{200E}\u{200E}` » (`SD33-JP003`), « `Speedroid
 /// Hexasaucer\u{200E}` » (`19PP-JP008`)… Invisibles à l'écran, ils font
 /// échouer toute comparaison de noms — c'est sans doute ainsi que YGOJSON a
 /// perdu ces tirages. Les retirer ici sert toute la chaîne : numéros absents,
-/// passe artworks, variantes.
-fn invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'
-    )
+/// passe artworks, variantes. Depuis le 2026-12-22 la règle est celle de tout
+/// le programme ([`ygo_core::surete::nom_lisible`]), caractères de contrôle
+/// compris.
+pub fn nettoyer(texte: &str) -> String {
+    let texte = texte.replace("{{=}}", "=").replace("{{!}}", "|");
+    let sans_liens = regex_lien().replace_all(&texte, "$1");
+    let decode = html_escape::decode_html_entities(&sans_liens);
+    ygo_core::surete::nom_lisible(&decode).trim().to_owned()
 }
 
 /// `\[\[(?:[^\]|]*\|)?([^\]]+)\]\]` — compilée une fois.
@@ -252,8 +241,60 @@ fn regex_lien() -> &'static regex::Regex {
 /// Manga-Style d'`Original Artwork Collection`, après `YAC1-JP070` — reçoit
 /// leurs numéros de [`structure::deduire_numeros`], marqués
 /// [`EntreeSetList::numero_deduit`]. Toute autre page sort telle quelle.
+///
+/// Une page démesurée ne rend rien : voir [`analyser_set_list`], qui le dit.
 pub fn parse_set_list(wikitext: &str) -> Vec<EntreeSetList> {
+    analyser_set_list(wikitext).unwrap_or_default()
+}
+
+/// Taille d'une page au-delà de laquelle elle n'est plus analysée. La plus
+/// grosse des 330 Set lists et galeries relevées pèse 34 Ko.
+pub(crate) const MAX_WIKITEXTE: usize = 1024 * 1024;
+
+/// Lignes de carte par page. La plus longue en a 450 (`MP25`).
+pub(crate) const MAX_LIGNES: usize = 3000;
+
+/// Raretés par ligne, en-tête du bloc compris. Le plus relevé est 7 (`RA05`).
+const MAX_RARETES_PAR_LIGNE: usize = 40;
+
+/// Tirages par page — lignes × raretés. `RA04`, le plus gros, en a un millier.
+const MAX_TIRAGES: usize = 20_000;
+
+/// Longueur d'un libellé de rareté. Le plus long relevé fait 34 caractères.
+pub(crate) const MAX_LIBELLE: usize = 80;
+
+/// L'erreur d'une page qui dépasse ce qu'un vrai set peut contenir.
+pub(crate) fn page_demesuree(quoi: &str) -> SourceError {
+    SourceError::Archive(format!(
+        "page Yugipedia démesurée ({quoi}) — sans doute vandalisée, elle n'est pas lue"
+    ))
+}
+
+/// [`parse_set_list`], qui **dit** quand la page est trop grosse pour être
+/// vraie.
+///
+/// # Pourquoi des bornes — audit du 2026-12-22, défaut C5
+///
+/// Tout le monde peut modifier une page de Yugipedia. Les raretés d'un en-tête
+/// de bloc sont recopiées sur chaque ligne qui n'en écrit pas : 3 000 raretés
+/// et 3 000 lignes — une page de 36 Ko — demandaient neuf millions de textes et
+/// épuisaient la mémoire. Les bornes sont mesurées sur les 305 Set lists
+/// gardées par l'installation réelle, avec une large marge ; une page qui les
+/// dépasse n'est pas lue à moitié, elle est refusée.
+///
+/// Un numéro qui n'en a pas la forme ([`ygo_core::surete::numero_propre`]) fait
+/// ignorer sa ligne ; un numéro **absent**, non : la page peut le laisser à
+/// déduire.
+///
+/// # Errors
+///
+/// Rend une erreur si une borne est dépassée.
+pub fn analyser_set_list(wikitext: &str) -> Result<Vec<EntreeSetList>> {
+    if wikitext.len() > MAX_WIKITEXTE {
+        return Err(page_demesuree("taille"));
+    }
     let mut cartes = Vec::new();
+    let mut tirages = 0;
     for corps in extraire_blocs(wikitext) {
         // Les paramètres du modèle, accumulés au fil du bloc.
         let mut defauts: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
@@ -277,23 +318,50 @@ pub fn parse_set_list(wikitext: &str) -> Vec<EntreeSetList> {
             };
             let champs: Vec<&str> = principal.split(';').map(str::trim).collect();
 
-            let numero = champs.first().copied().unwrap_or_default();
+            let numero_brut = champs.first().copied().unwrap_or_default();
+            let numero = if numero_brut.is_empty() {
+                String::new()
+            } else {
+                match ygo_core::surete::numero_propre(numero_brut) {
+                    Some(n) => n.into_owned(),
+                    None => {
+                        tracing::warn!(
+                            debut = %numero_brut.chars().take(24).collect::<String>(),
+                            longueur = numero_brut.len(),
+                            "Set list : ligne ignorée, son numéro n'en a pas la forme"
+                        );
+                        continue;
+                    }
+                }
+            };
             let nom = champs.get(1).map(|c| nettoyer(c)).unwrap_or_default();
             // Colonne de raretés vide ou absente : on hérite de l'en-tête.
             let raretes_brutes = match champs.get(2) {
                 Some(c) if !c.is_empty() => *c,
                 _ => defauts.get("rarities").copied().unwrap_or_default(),
             };
+            // Comptées avant d'être recopiées : la borne passe avant la mémoire.
+            let raretes: Vec<&str> = raretes_brutes
+                .split(',')
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .take(MAX_RARETES_PAR_LIGNE + 1)
+                .collect();
+            if raretes.len() > MAX_RARETES_PAR_LIGNE {
+                return Err(page_demesuree("raretés d'une ligne"));
+            }
+            if raretes.iter().any(|r| r.chars().count() > MAX_LIBELLE) {
+                return Err(page_demesuree("libellé de rareté"));
+            }
+            tirages += raretes.len();
+            if cartes.len() >= MAX_LIGNES || tirages > MAX_TIRAGES {
+                return Err(page_demesuree("nombre de lignes ou de tirages"));
+            }
 
             cartes.push(EntreeSetList {
-                numero: numero.to_owned(),
+                numero,
                 nom,
-                raretes: raretes_brutes
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|r| !r.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
+                raretes: raretes.into_iter().map(str::to_owned).collect(),
                 extended_art: note.to_lowercase().contains("extended art"),
                 note: note.to_owned(),
                 numero_deduit: false,
@@ -301,7 +369,7 @@ pub fn parse_set_list(wikitext: &str) -> Vec<EntreeSetList> {
         }
     }
     structure::deduire_numeros(&mut cartes);
-    cartes
+    Ok(cartes)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -406,9 +474,14 @@ pub async fn lire_set_list_revision(
 }
 
 async fn lire_parse(client: &ClientHttp, url: &str) -> Result<(Vec<EntreeSetList>, Option<i64>)> {
-    let reponse: ReponseParse = client.get_json(url).await?;
-    let entrees = parse_set_list(&reponse.parse.wikitext);
-    Ok((entrees, reponse.parse.revid))
+    client
+        .get_json_analyse(url, |reponse: ReponseParse| {
+            Ok((
+                analyser_set_list(&reponse.parse.wikitext)?,
+                reponse.parse.revid,
+            ))
+        })
+        .await
 }
 
 /// Construit l'URL de l'API avec les paramètres communs du Python
@@ -822,17 +895,26 @@ fn set_lists_de(
         .into_iter()
         .filter_map(|(demande, titre, page)| {
             let wikitext = page.revisions.first().and_then(RevisionFiche::wikitext)?;
-            Some((
-                demande.clone(),
-                (titre.to_owned(), parse_set_list(wikitext)),
-            ))
+            match analyser_set_list(wikitext) {
+                Ok(entrees) => Some((demande.clone(), (titre.to_owned(), entrees))),
+                // Une page refusée ne prive pas des quarante-neuf autres.
+                Err(e) => {
+                    tracing::warn!(page = %titre, erreur = %e, "Set list écartée");
+                    None
+                }
+            }
         })
         .collect()
 }
 
 /// Une requête `titles=A|B|…` rendant le contenu des pages, redirections
-/// suivies — vérifiée : erreur d'API, réponse sans page.
-async fn lire_titres(client: &ClientHttp, lot: &[String]) -> Result<ReponseTitres> {
+/// suivies — vérifiée (erreur d'API, réponse sans page), puis passée à
+/// `analyser`. Elle n'est gardée en cache qu'après.
+async fn lire_titres<V>(
+    client: &ClientHttp,
+    lot: &[String],
+    analyser: impl Fn(&ReponseTitres) -> V,
+) -> Result<V> {
     let url = url_api(&[
         ("action", "query"),
         ("redirects", "true"),
@@ -840,19 +922,25 @@ async fn lire_titres(client: &ClientHttp, lot: &[String]) -> Result<ReponseTitre
         ("rvprop", "content"),
         ("titles", &lot.join("|")),
     ]);
-    let valeur: serde_json::Value = client.get_json(&url).await?;
-    if let Some(e) = erreur_api(&valeur) {
-        return Err(e);
-    }
-    let reponse: ReponseTitres =
-        serde_json::from_value(valeur).map_err(|e| SourceError::deserialisation(url.clone(), e))?;
-    // Une page par titre demandé, présente ou `missing` ; aucune, c'est une
-    // réponse qu'on ne comprend pas — pas une absence.
-    let pages = reponse.query.as_ref().map_or(0, |q| q.pages.len());
-    if pages == 0 {
-        return Err(SourceError::Statut { url, statut: 0 });
-    }
-    Ok(reponse)
+    client
+        .get_json_analyse(&url, |valeur: serde_json::Value| {
+            if let Some(e) = erreur_api(&valeur) {
+                return Err(e);
+            }
+            let reponse: ReponseTitres = serde_json::from_value(valeur)
+                .map_err(|e| SourceError::deserialisation(url.clone(), e))?;
+            // Une page par titre demandé, présente ou `missing` ; aucune, c'est
+            // une réponse qu'on ne comprend pas — pas une absence.
+            let pages = reponse.query.as_ref().map_or(0, |q| q.pages.len());
+            if pages == 0 {
+                return Err(SourceError::Statut {
+                    url: url.clone(),
+                    statut: 0,
+                });
+            }
+            Ok(analyser(&reponse))
+        })
+        .await
 }
 
 /// La fiche Yugipedia de chacun de ces noms de carte : titre et password.
@@ -876,8 +964,7 @@ async fn lire_titres(client: &ClientHttp, lot: &[String]) -> Result<ReponseTitre
 pub async fn fiches(client: &ClientHttp, noms: &[String]) -> Result<HashMap<String, Fiche>> {
     let mut trouvees = HashMap::new();
     for lot in noms.chunks(TITRES_PAR_REQUETE) {
-        let reponse = lire_titres(client, lot).await?;
-        trouvees.extend(fiches_de(&reponse, lot));
+        trouvees.extend(lire_titres(client, lot, |r| fiches_de(r, lot)).await?);
     }
     Ok(trouvees)
 }
@@ -903,8 +990,7 @@ pub async fn set_lists(
 ) -> Result<HashMap<String, (String, Vec<EntreeSetList>)>> {
     let mut lues = HashMap::new();
     for lot in titres.chunks(TITRES_PAR_REQUETE) {
-        let reponse = lire_titres(client, lot).await?;
-        lues.extend(set_lists_de(&reponse, lot));
+        lues.extend(lire_titres(client, lot, |r| set_lists_de(r, lot)).await?);
     }
     Ok(lues)
 }

@@ -109,11 +109,22 @@
 //! Il n'écrit que sur les lignes qu'il a appariées. Une carte possédée dans
 //! l'application mais absente du CSV **garde sa quantité** : un CSV partiel
 //! n'est pas une déclaration de dépossession.
+//!
+//! # Ce que le rapport montre avant d'écrire — 2026-12-22
+//!
+//! Une carte que le CSV nomme, elle, prend la quantité du fichier, même plus
+//! basse. Le rapport liste donc chaque quantité qui change
+//! ([`Rapport::changements`]), les baisses d'abord ; [`appliquer`] copie les
+//! classeurs avant d'écrire ([`crate::sauvegardes`]). Un classeur dont la base
+//! ne se lit pas est dit **illisible** ([`Refus::ClasseurIllisible`]) : il
+//! passait pour absent, et l'écran proposait de le créer par-dessus.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 use ygo_core::paths::{code_de_classeur, Paths};
 use ygo_core::rarity::reference;
+use ygo_core::surete::QUANTITE_MAX;
 
 use crate::error::{AppError, Result};
 use crate::exemplaires::Etat;
@@ -140,6 +151,8 @@ pub struct LigneBase {
     pub image: String,
     /// Tirage à cadre étendu (`extended_art`).
     pub overframe: bool,
+    /// Exemplaires possédés aujourd'hui.
+    pub quantite: i64,
 }
 
 /// Pourquoi une ligne du CSV n'a pas trouvé sa place.
@@ -147,6 +160,8 @@ pub struct LigneBase {
 pub enum Refus {
     /// Le classeur n'existe pas dans cette installation.
     ClasseurAbsent,
+    /// Le classeur existe, mais sa base ne se lit pas : abîmée, verrouillée.
+    ClasseurIllisible,
     /// Le code de rareté n'est pas dans le référentiel Scanflip.
     RareteInconnue,
     /// Le `set_code` est absent du classeur — carte ajoutée au set après
@@ -165,6 +180,7 @@ impl Refus {
     pub fn libelle(self) -> &'static str {
         match self {
             Self::ClasseurAbsent => "classeur absent de l'installation",
+            Self::ClasseurIllisible => "classeur présent mais illisible — rien n'y est écrit",
             Self::RareteInconnue => "code de rareté inconnu du référentiel",
             Self::SetCodeAbsent => "code carte absent du classeur",
             Self::ArtworkAbsent => "artwork alternatif non référencé pour cette carte",
@@ -287,6 +303,29 @@ pub struct Resolue {
     pub motif: Motif,
 }
 
+/// Une quantité que l'import changera.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changement {
+    /// Le classeur.
+    pub classeur: String,
+    /// Le code de la ligne, tel que la base l'écrit.
+    pub code: String,
+    /// Le nom de la carte, tel que le CSV l'écrit.
+    pub nom: String,
+    /// La quantité d'aujourd'hui.
+    pub avant: i64,
+    /// La quantité après l'import.
+    pub apres: i64,
+}
+
+impl Changement {
+    /// L'import retire-t-il des exemplaires ?
+    #[must_use]
+    pub fn baisse(&self) -> bool {
+        self.apres < self.avant
+    }
+}
+
 /// Tout ce que l'import ferait, avant de l'avoir fait.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rapport {
@@ -305,9 +344,19 @@ pub struct Rapport {
     pub redirigees: Vec<usize>,
     /// Nombre de lignes CSV lues.
     pub lues: usize,
+    /// Les quantités qui changent : les baisses d'abord, puis par classeur et
+    /// par code. Une carte dont la quantité reste la même n'y est pas.
+    pub changements: Vec<Changement>,
 }
 
 impl Rapport {
+    /// Combien de quantités baissent — ce qu'il faut regarder avant
+    /// d'appliquer.
+    #[must_use]
+    pub fn baisses(&self) -> usize {
+        self.changements.iter().filter(|c| c.baisse()).count()
+    }
+
     /// Combien de lignes du CSV se sont posées quelque part.
     #[must_use]
     pub fn appariees(&self) -> usize {
@@ -1033,14 +1082,27 @@ pub fn planifier(lignes: &[Ligne], bases: &HashMap<String, Vec<LigneBase>>) -> R
                 continue;
             }
             match a_part.iter_mut().find(|(e, _)| *e == etat) {
-                Some((_, n)) => *n += l.quantite,
+                Some((_, n)) => *n = plafonner(*n, l.quantite),
                 None => a_part.push((etat, l.quantite)),
             }
+        }
+        let quantite = lignes.iter().fold(0, |n, l| plafonner(n, l.quantite));
+        let visee = bases
+            .get(&classeur)
+            .and_then(|b| b.iter().find(|l| l.rowid == rowid));
+        if let Some(visee) = visee.filter(|v| v.quantite != quantite) {
+            rapport.changements.push(Changement {
+                classeur: classeur.clone(),
+                code: visee.set_code.clone(),
+                nom: premiere.nom.clone(),
+                avant: visee.quantite,
+                apres: quantite,
+            });
         }
         rapport.ecritures.push(Ecriture {
             classeur,
             rowid,
-            quantite: lignes.iter().map(|l| l.quantite).sum(),
+            quantite,
             // La première ligne du fichier gagne. Le Python laissait la
             // dernière écriture l'emporter, dans un ordre de dictionnaire —
             // deux exécutions pouvaient différer. Ici c'est l'ordre du
@@ -1049,6 +1111,31 @@ pub fn planifier(lignes: &[Ligne], bases: &HashMap<String, Vec<LigneBase>>) -> R
             edition: premiere.edition,
             a_part,
         });
+    }
+    rapport.changements.sort_by(|a, b| {
+        (!a.baisse(), &a.classeur, &a.code).cmp(&(!b.baisse(), &b.classeur, &b.code))
+    });
+    rapport
+}
+
+/// Additionne deux quantités sans dépasser [`QUANTITE_MAX`].
+fn plafonner(a: i64, b: i64) -> i64 {
+    a.saturating_add(b).clamp(0, QUANTITE_MAX)
+}
+
+/// Lit les classeurs que le CSV nomme et prépare l'import — ce que l'écran et
+/// la ligne de commande appellent.
+///
+/// [`planifier`] ne voit que des lignes : un classeur dont la base ne se lit pas
+/// lui paraît absent. Ici, ses lignes sont refusées pour ce qu'elles sont,
+/// [`Refus::ClasseurIllisible`], et il n'est pas proposé à la création.
+#[must_use]
+pub fn analyser(paths: &Paths, lignes: &[Ligne]) -> Rapport {
+    let mut rapport = planifier(lignes, &bases_pour(paths, lignes));
+    for r in &mut rapport.refusees {
+        if r.refus == Refus::ClasseurAbsent && paths.classeur_db(&r.classeur).is_file() {
+            r.refus = Refus::ClasseurIllisible;
+        }
     }
     rapport
 }
@@ -1065,7 +1152,7 @@ pub fn lignes_de_base(paths: &Paths, classeur: &str) -> Result<Vec<LigneBase>> {
     let mut requete = conn
         .prepare(
             "SELECT rowid, set_code, rarity, card_image_id, name, name_fr,
-                    card_image_url, extended_art
+                    card_image_url, extended_art, quantite
                FROM cards",
         )
         .map_err(|e| AppError::Creation(format!("{classeur} : {e}")))?;
@@ -1080,6 +1167,7 @@ pub fn lignes_de_base(paths: &Paths, classeur: &str) -> Result<Vec<LigneBase>> {
                 name_fr: l.get(5)?,
                 image: l.get::<_, Option<String>>(6)?.unwrap_or_default(),
                 overframe: l.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                quantite: l.get::<_, Option<i64>>(8)?.unwrap_or(0),
             })
         })
         .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
@@ -1099,7 +1187,13 @@ pub fn bases_pour(paths: &Paths, lignes: &[Ligne]) -> HashMap<String, Vec<LigneB
     vus.dedup();
     vus.into_iter()
         .filter(|c| paths.classeur_db(c).is_file())
-        .filter_map(|c| lignes_de_base(paths, c).ok().map(|b| (c.to_owned(), b)))
+        .filter_map(|c| match lignes_de_base(paths, c) {
+            Ok(b) => Some((c.to_owned(), b)),
+            Err(e) => {
+                tracing::warn!(classeur = c, erreur = %e, "import : classeur illisible");
+                None
+            }
+        })
         .collect()
 }
 
@@ -1126,9 +1220,12 @@ pub struct Bilan {
     pub ecrites: usize,
     /// Classeurs touchés.
     pub classeurs: Vec<String>,
+    /// La copie des classeurs faite avant d'écrire.
+    pub sauvegarde: Option<PathBuf>,
 }
 
-/// Applique un rapport : une transaction par classeur.
+/// Applique un rapport : une copie des classeurs, puis une transaction par
+/// classeur.
 ///
 /// Une transaction **par classeur** et non une par ligne : un import de
 /// quatre cents lignes ferait quatre cents `fsync`, et un import
@@ -1137,15 +1234,21 @@ pub struct Bilan {
 ///
 /// # Errors
 ///
-/// Rend une erreur si un classeur ne peut pas être ouvert ou écrit. Les
-/// classeurs déjà traités gardent leurs écritures — chacun est atomique
-/// pour lui-même.
+/// Rend une erreur si la copie échoue — rien n'est alors écrit —, ou si un
+/// classeur ne peut pas être ouvert ou écrit. Les classeurs déjà traités
+/// gardent leurs écritures : chacun est atomique pour lui-même.
 pub fn appliquer(paths: &Paths, rapport: &Rapport) -> Result<Bilan> {
     let mut par_classeur: BTreeMap<&str, Vec<&Ecriture>> = BTreeMap::new();
     for e in &rapport.ecritures {
         par_classeur.entry(e.classeur.as_str()).or_default().push(e);
     }
     let mut bilan = Bilan::default();
+    if !par_classeur.is_empty() {
+        bilan.sauvegarde = Some(crate::sauvegardes::avant(
+            paths,
+            crate::sauvegardes::Motif::Import,
+        )?);
+    }
     for (classeur, ecritures) in par_classeur {
         let mut conn = ygo_db::connexion::ouvrir(paths.classeur_db(classeur))
             .map_err(|e| AppError::Creation(format!("{classeur} : {e}")))?;
@@ -1900,6 +2003,100 @@ mod tests {
         assert_eq!(quantite, 1);
     }
 
+    /// Audit du 2026-12-22 : avant d'écrire, l'import montre chaque quantité
+    /// qui change, les baisses d'abord, et copie les classeurs.
+    #[test]
+    fn l_import_montre_ce_qui_change_et_copie_avant_d_ecrire() {
+        let (_tmp, paths) = installation(&[
+            (1, "RA02-EN001", "Secret Rare", 10),
+            (2, "RA02-EN002", "Secret Rare", 20),
+            (3, "RA02-EN003", "Secret Rare", 30),
+        ]);
+        ygo_db::connexion::ouvrir_directe(paths.classeur_db("RA02"))
+            .unwrap()
+            .execute_batch(
+                "UPDATE cards SET quantite = 1, possessed = 1 WHERE rowid = 2;
+                 UPDATE cards SET quantite = 3, possessed = 1 WHERE rowid = 3;",
+            )
+            .unwrap();
+        // 001 entre, 002 ne change pas, 003 passe de trois à un.
+        let lignes = vec![
+            ligne(2, "RA02-FR001", "SCR", 0),
+            ligne(3, "RA02-FR002", "SCR", 0),
+            ligne(4, "RA02-FR003", "SCR", 0),
+        ];
+        let rapport = analyser(&paths, &lignes);
+        let vus: Vec<(&str, i64, i64)> = rapport
+            .changements
+            .iter()
+            .map(|c| (c.code.as_str(), c.avant, c.apres))
+            .collect();
+        assert_eq!(vus, [("RA02-EN003", 3, 1), ("RA02-EN001", 0, 1)]);
+        assert_eq!(rapport.baisses(), 1);
+
+        let bilan = appliquer(&paths, &rapport).unwrap();
+        let copie = bilan.sauvegarde.unwrap();
+        let total = |base: &std::path::Path| -> i64 {
+            ygo_db::connexion::ouvrir_lecture_seule(base)
+                .unwrap()
+                .query_row("SELECT SUM(quantite) FROM cards", [], |l| l.get(0))
+                .unwrap()
+        };
+        assert_eq!(total(&paths.classeur_db("RA02")), 3);
+        assert_eq!(
+            total(&copie.join("classeur_creer").join("RA02").join("RA02.db")),
+            4,
+            "la copie est d'avant l'import"
+        );
+
+        // Rien à écrire : rien n'est copié.
+        let rien = appliquer(&paths, &Rapport::default()).unwrap();
+        assert_eq!(rien.sauvegarde, None);
+    }
+
+    /// Un classeur dont la base est abîmée n'est pas « absent » : l'écran
+    /// proposerait de le créer par-dessus.
+    #[test]
+    fn un_classeur_illisible_n_est_pas_dit_absent() {
+        let (_tmp, paths) = installation(&[]);
+        std::fs::write(
+            paths.classeur_db("RA02"),
+            b"ceci n'est plus une base SQLite",
+        )
+        .unwrap();
+        let lignes = vec![
+            ligne(2, "RA02-FR001", "SCR", 0),
+            ligne(3, "RA05-FR001", "SCR", 0),
+        ];
+        let rapport = analyser(&paths, &lignes);
+        assert_eq!(rapport.classeurs_absents(), ["RA05"]);
+        let refus: Vec<Refus> = rapport.refusees.iter().map(|r| r.refus).collect();
+        assert_eq!(refus, [Refus::ClasseurIllisible, Refus::ClasseurAbsent]);
+    }
+
+    /// Des quantités qui se cumulent sur une ligne ne débordent pas.
+    #[test]
+    fn les_quantites_cumulees_sont_plafonnees() {
+        let base = HashMap::from([(
+            "RA02".to_owned(),
+            vec![LigneBase {
+                rowid: 1,
+                set_code: "RA02-EN001".into(),
+                rarity: "Secret Rare".into(),
+                card_image_id: Some(10),
+                ..LigneBase::default()
+            }],
+        )]);
+        let lignes: Vec<Ligne> = (2..6)
+            .map(|n| Ligne {
+                quantite: QUANTITE_MAX,
+                ..ligne(n, "RA02-FR001", "SCR", 0)
+            })
+            .collect();
+        let rapport = planifier(&lignes, &base);
+        assert_eq!(rapport.ecritures[0].quantite, QUANTITE_MAX);
+    }
+
     /// Les classeurs absents se repèrent avant l'appariement, et le
     /// rapport les nomme après.
     #[test]
@@ -2103,6 +2300,7 @@ mod tests {
                 format!("https://ms.yugipedia.com//a/ab/{fichier}")
             },
             overframe,
+            quantite: 0,
         }
     }
 

@@ -218,6 +218,10 @@ pub struct Bilan {
     pub reutilisees: usize,
     /// Numéros que la Set list connaît et que le classeur ignore.
     pub absents: usize,
+    /// Tirages que la Set list annonce et qui n'ont **pas** été créés, trop
+    /// nombreux pour être sûrs
+    /// ([`crate::numeros_absents::lignes_plausibles`]).
+    pub suspendues: usize,
 }
 
 /// Clé de comparaison d'un libellé de rareté.
@@ -1004,6 +1008,7 @@ pub async fn passe(
     client: &ygo_sources::ClientHttp,
     langue: &str,
     raretes: &Priorites,
+    mode: crate::numeros_absents::Mode,
 ) -> Result<Issue> {
     use ygo_sources::yugipedia::{self, artwork, structure};
 
@@ -1034,7 +1039,15 @@ pub async fn passe(
 
     let noms = noms_recherches(&inventaire, &entrees);
     let index = artwork::fichiers_pour_set(client, &code_reference, &noms, &langue).await?;
-    let bilan = aligner(conn, inventaire, &entrees, &index, &code_reference, raretes)?;
+    let bilan = aligner(
+        conn,
+        inventaire,
+        &entrees,
+        &index,
+        &code_reference,
+        raretes,
+        mode,
+    )?;
     // Après la passe, jamais avant : elle garde la main sur les variantes, et
     // le repli ne prend que ce qu'elle a laissé sans image.
     let replis = poser_images_de_repli(conn, &entrees, &index, &code_reference)?;
@@ -1283,6 +1296,7 @@ pub fn aligner(
     index: &ygo_sources::yugipedia::artwork::IndexFichiers,
     code_reference: &str,
     raretes: &Priorites,
+    mode: crate::numeros_absents::Mode,
 ) -> Result<Bilan> {
     use ygo_sources::yugipedia::{artwork, structure};
 
@@ -1295,7 +1309,7 @@ pub fn aligner(
     let prefixe = artwork::prefixe_set(code_reference);
 
     let (fichiers, illustrations) = convertir(index, &prefixe);
-    let (actions, _) = planifier(
+    let (mut actions, prevu) = planifier(
         &reference,
         &libelles,
         &inventaire,
@@ -1304,7 +1318,22 @@ pub fn aligner(
         &artwork::cle_comparaison,
         raretes,
     );
-    appliquer(conn, &actions, &illustrations)
+    let mut suspendues = 0;
+    if !crate::numeros_absents::lignes_plausibles(prevu.ajoutes, inventaire.len(), mode) {
+        suspendues = prevu.ajoutes;
+        tracing::warn!(
+            code_reference,
+            tirages = suspendues,
+            presentes = inventaire.len(),
+            "Yugipedia annonce trop de tirages pour ce classeur — aucun n'est créé"
+        );
+        // Les illustrations des lignes existantes se posent quand même ; celles
+        // des lignes qui ne naissent pas sont passées par `appliquer`.
+        actions.retain(|a| !matches!(a, Action::Inserer { .. }));
+    }
+    let mut bilan = appliquer(conn, &actions, &illustrations)?;
+    bilan.suspendues = suspendues;
+    Ok(bilan)
 }
 
 /// Les lignes **Overframe** du classeur qui n'ont pas reçu d'image de la
@@ -1523,6 +1552,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use super::*;
+    use crate::numeros_absents::Mode;
 
     fn fichier(nom: &str, carte: &str, rarete: &str, variante: &str) -> FichierCandidat {
         FichierCandidat {
@@ -2540,6 +2570,59 @@ mod tests {
         conn
     }
 
+    /// Audit du 2026-12-22, défaut C8 : une page qui annonce trente raretés pour
+    /// chaque numéro. La passe automatique n'en crée aucune, la passe demandée
+    /// les crée ; au-delà de ce qu'un classeur peut contenir, jamais.
+    #[test]
+    fn une_page_qui_annonce_trop_de_tirages_n_en_cree_aucun() {
+        let page = |raretes: usize| -> Vec<ygo_sources::yugipedia::EntreeSetList> {
+            (1..=10)
+                .map(|n| ygo_sources::yugipedia::EntreeSetList {
+                    numero: format!("RA05-EN{n:03}"),
+                    nom: "Dark Magician".into(),
+                    raretes: (0..raretes).map(|r| format!("Inventee {r}")).collect(),
+                    extended_art: false,
+                    note: String::new(),
+                    numero_deduit: false,
+                })
+                .collect()
+        };
+        let essai = |raretes: usize, mode: Mode| -> (Bilan, i64) {
+            let numeros: Vec<String> = (1..=10).map(|n| format!("RA05-EN{n:03}")).collect();
+            let lignes: Vec<(i64, &str, &str, &str, i64)> = numeros
+                .iter()
+                .zip(1..)
+                .map(|(numero, rowid)| (rowid, "Dark Magician", numero.as_str(), "Common", 0))
+                .collect();
+            let conn = base(&lignes);
+            let (inventaire, _) = lire_inventaire(&conn).unwrap();
+            let index = ygo_sources::yugipedia::artwork::IndexFichiers::new();
+            let bilan = aligner(
+                &conn,
+                inventaire,
+                &page(raretes),
+                &index,
+                "RA05-EN001",
+                &options(),
+                mode,
+            )
+            .unwrap();
+            let n = conn
+                .query_row("SELECT COUNT(*) FROM cards", [], |l| l.get(0))
+                .unwrap();
+            (bilan, n)
+        };
+        let (bilan, lignes) = essai(30, Mode::Prudent);
+        assert_eq!((bilan.ajoutes, bilan.suspendues, lignes), (0, 300, 10));
+        let (bilan, lignes) = essai(30, Mode::Demande);
+        assert_eq!((bilan.ajoutes, bilan.suspendues, lignes), (300, 0, 310));
+        let (bilan, lignes) = essai(600, Mode::Demande);
+        assert_eq!((bilan.ajoutes, bilan.suspendues, lignes), (0, 6000, 10));
+        // Une page ordinaire passe, même toute seule.
+        let (bilan, lignes) = essai(7, Mode::Prudent);
+        assert_eq!((bilan.ajoutes, bilan.suspendues, lignes), (70, 0, 80));
+    }
+
     /// Le cas réel du 2026-10-11, rejoué hors réseau : la Set list
     /// `LOCH-JP` enregistrée (révision 5892606) et les fichiers que Yugipedia
     /// liste réellement pour la carte, relevés le même jour.
@@ -2596,6 +2679,7 @@ mod tests {
             &index,
             "LOCH-JP002",
             &options(),
+            Mode::Prudent,
         )
         .unwrap();
         assert_eq!(bilan.illustrations, 3, "{bilan:?}");
@@ -2698,6 +2782,7 @@ mod tests {
             &index,
             "LCKC-EN001",
             &options(),
+            Mode::Prudent,
         )
         .unwrap();
         assert_eq!((bilan.ajoutes, bilan.illustrations), (4, 4), "{bilan:?}");
@@ -2756,6 +2841,7 @@ mod tests {
             &index,
             "LCKC-EN001",
             &options(),
+            Mode::Prudent,
         )
         .unwrap();
         assert_eq!(rejouee, Bilan::default(), "rejouer ne change plus rien");

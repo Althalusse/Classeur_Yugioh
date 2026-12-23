@@ -100,6 +100,53 @@ pub fn entete_session(version: &str) {
     tracing::info!("{BARRE}");
 }
 
+/// Taille au-delà de laquelle le dépôt des arrêts repart de zéro.
+const MAX_DEPOT: u64 = 1024 * 1024;
+
+/// Fait écrire chaque arrêt brutal dans `depot` — `crash_natif.log`, à côté de
+/// l'application, le fichier que la V1.0.4 employait pour la même chose.
+///
+/// # Pourquoi — audit du 2026-12-22
+///
+/// L'exécutable publié s'arrête net sur une erreur interne (`panic = "abort"`),
+/// sans console où la lire, et le journal ordinaire n'a pas le temps d'écrire
+/// ses dernières lignes : une fermeture brutale ne laissait **aucune** trace.
+/// Le message part donc directement dans un fichier, avant l'arrêt.
+///
+/// À appeler une fois, avant tout le reste.
+pub fn consigner_les_arrets(depot: impl Into<std::path::PathBuf>, version: &'static str) {
+    let depot = depot.into();
+    let precedent = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        deposer(&depot, version, &info.to_string());
+        precedent(info);
+    }));
+}
+
+/// Ajoute un arrêt au dépôt. Un échec est sans recours : on est déjà en train
+/// de s'arrêter.
+fn deposer(depot: &Path, version: &str, quoi: &str) {
+    use std::io::Write as _;
+
+    let trop_gros = std::fs::metadata(depot).is_ok_and(|m| m.len() > MAX_DEPOT);
+    let fichier = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!trop_gros)
+        .truncate(trop_gros)
+        .open(depot);
+    if let Ok(mut fichier) = fichier {
+        let fil = std::thread::current();
+        let _ = writeln!(
+            fichier,
+            "{}  version {version}  fil « {} »\n{quoi}\n",
+            horodatage_iso(),
+            fil.name().unwrap_or("sans nom")
+        );
+        let _ = fichier.flush();
+    }
+}
+
 fn horodatage_iso() -> String {
     // Même forme que le Python : `datetime.now().isoformat(timespec='seconds')`.
     chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
@@ -110,6 +157,26 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use super::*;
+
+    /// Le dépôt s'allonge à chaque arrêt, dit la version et le lieu, et repart
+    /// de zéro quand il a trop grossi.
+    #[test]
+    fn un_arret_brutal_laisse_une_trace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let depot = tmp.path().join("crash_natif.log");
+        deposer(&depot, "2.0.21", "panicked at crates/x.rs:12");
+        deposer(&depot, "2.0.21", "un second arrêt");
+        let texte = std::fs::read_to_string(&depot).unwrap();
+        assert_eq!(texte.matches("version 2.0.21").count(), 2);
+        assert!(texte.contains("crates/x.rs:12") && texte.contains("un second arrêt"));
+
+        std::fs::write(&depot, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        deposer(&depot, "2.0.21", "après le ménage");
+        let texte = std::fs::read_to_string(&depot).unwrap();
+        assert!(texte.len() < 500 && texte.contains("après le ménage"));
+        // Un dossier qui n'existe pas : rien, et surtout pas un second arrêt.
+        deposer(&tmp.path().join("absent/x.log"), "2.0.21", "x");
+    }
 
     /// `installer` pose le collecteur **global** du processus : deux tests
     /// distincts se marcheraient dessus selon l'ordre d'exécution. Ils sont

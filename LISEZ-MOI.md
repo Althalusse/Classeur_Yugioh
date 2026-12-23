@@ -52,12 +52,31 @@ Application\
 │   ├── app_config.json vos réglages
 │   └── rarity_config.json  l'ordre des raretés
 ├── img\                les illustrations téléchargées
+├── backups\            les copies des classeurs, faites avant de les réécrire
 ├── export\             vos CSV
-└── logs\app.log        ce que l'application a fait
+├── logs\app.log        ce que l'application a fait
+└── crash_natif.log     seulement si l'application s'est fermée d'un coup : pourquoi
 ```
 
 L'application cherche toujours ses données **à côté de son exécutable**. C'est
 ce qui rend `Application\` déplaçable, copiable et sauvegardable tel quel.
+
+## Revenir en arrière
+
+Avant un import, une mise à jour de la base, un réalignement sur Yugipedia, un
+contrôle complet ou une mise à jour de l'application, les classeurs et les
+réglages sont copiés dans `backups\`, sous un nom qui dit quoi et quand :
+`avant_import_2026-12-22_153000`. Les dix dernières copies d'un import, d'une
+mise à jour de la base et d'un réalignement sont gardées, les plus anciennes
+effacées.
+
+Pour remettre un classeur comme il était :
+
+1. fermez l'application ;
+2. effacez son dossier dans `bdd\classeur_creer\` ;
+3. copiez à la place celui de `backups\avant_…\classeur_creer\`.
+
+Le dossier entier, pas le seul fichier `.db`.
 
 ## Reprendre une collection existante
 

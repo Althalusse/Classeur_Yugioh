@@ -63,11 +63,21 @@
 //! propre, mais **différente** de celle du Python : on perdrait l'oracle, et le
 //! portage cesserait d'être vérifiable. On désactive donc les contraintes, on
 //! reproduit, et l'assainissement rejoint le backlog d'après-bascule.
+//!
+//! # Une base venue d'ailleurs n'exécute rien — 2026-12-22
+//!
+//! Déclencheurs et vues sont coupés à toute ouverture, en écriture comme en
+//! lecture, et une base dont une table porte une clause `ON CONFLICT` n'est
+//! pas ouverte en écriture : un classeur repris d'un tiers est lu comme des
+//! données, jamais comme du code. **Aucune ouverture ne doit donc passer par
+//! `rusqlite::Connection::open`** hors des tests : [`ouvrir`], ou
+//! [`ouvrir_directe`] pour ne pas passer en WAL.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, Transaction};
 
 use crate::error::{DbError, Result};
@@ -79,6 +89,7 @@ pub const BUSY_TIMEOUT_MS: u32 = 5000;
 ///
 /// Le fichier — et les dossiers manquants — sont créés au besoin, comme
 /// `sqlite3.connect()` suivi de `os.makedirs()`.
+#[allow(clippy::disallowed_methods)] // C'est ici, et nulle part ailleurs.
 pub fn ouvrir(chemin: impl AsRef<Path>) -> Result<Connection> {
     let chemin = chemin.as_ref();
     if let Some(parent) = chemin.parent() {
@@ -87,7 +98,27 @@ pub fn ouvrir(chemin: impl AsRef<Path>) -> Result<Connection> {
         }
     }
     let conn = Connection::open(chemin).map_err(|e| DbError::sqlite(chemin, e))?;
+    proteger(&conn).map_err(|e| DbError::sqlite(chemin, e))?;
+    refuser_schema_piege(&conn, chemin)?;
     appliquer_pragmas(&conn);
+    Ok(conn)
+}
+
+/// Ouvre un classeur en écriture **sans toucher à son mode de journal**.
+///
+/// Certaines passes ouvrent la base d'un classeur sans passer en WAL : la
+/// création, qui vient d'écrire un fichier neuf, ou une passe qui traite tous
+/// les classeurs et laisserait un `-wal` à côté de chacun. Elles appelaient
+/// `Connection::open` directement et restaient en dehors des protections de
+/// [`ouvrir`] ; elles passent désormais par ici.
+///
+/// Le fichier est créé s'il n'existe pas, comme avec `Connection::open`.
+#[allow(clippy::disallowed_methods)] // C'est ici, et nulle part ailleurs.
+pub fn ouvrir_directe(chemin: impl AsRef<Path>) -> Result<Connection> {
+    let chemin = chemin.as_ref();
+    let conn = Connection::open(chemin).map_err(|e| DbError::sqlite(chemin, e))?;
+    proteger(&conn).map_err(|e| DbError::sqlite(chemin, e))?;
+    refuser_schema_piege(&conn, chemin)?;
     Ok(conn)
 }
 
@@ -95,6 +126,7 @@ pub fn ouvrir(chemin: impl AsRef<Path>) -> Result<Connection> {
 ///
 /// C'est le mode qu'utilise `ygo-cli` pour inspecter une installation Python :
 /// on ne veut prendre aucun risque avec la base qui sert d'oracle.
+#[allow(clippy::disallowed_methods)] // C'est ici, et nulle part ailleurs.
 pub fn ouvrir_lecture_seule(chemin: impl AsRef<Path>) -> Result<Connection> {
     let chemin = chemin.as_ref();
     let conn = Connection::open_with_flags(
@@ -102,15 +134,133 @@ pub fn ouvrir_lecture_seule(chemin: impl AsRef<Path>) -> Result<Connection> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
     .map_err(|e| DbError::sqlite(chemin, e))?;
+    proteger(&conn).map_err(|e| DbError::sqlite(chemin, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(u64::from(BUSY_TIMEOUT_MS)));
     Ok(conn)
+}
+
+/// Les fichiers que SQLite pose à côté d'une base ouverte.
+pub const COMPAGNONS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// Le chemin d'un de ces fichiers : `RA02.db` et `-wal` donnent `RA02.db-wal`.
+#[must_use]
+pub fn compagnon(base: &Path, suffixe: &str) -> PathBuf {
+    let mut nom = base.as_os_str().to_owned();
+    nom.push(suffixe);
+    PathBuf::from(nom)
+}
+
+/// Copie une base telle qu'elle est **à cet instant**, en un seul fichier.
+///
+/// # Pourquoi pas une copie de fichiers — 2026-12-22
+///
+/// L'application garde ouvert le classeur qu'on regarde, et ses dernières
+/// écritures vivent dans un `-wal` à côté du `.db`. Recopier les deux l'un après
+/// l'autre suppose que rien ne s'écrive entre-temps, sans quoi ils ne vont plus
+/// ensemble. SQLite lit la base sous un seul verrou, `-wal` compris.
+///
+/// Les `rowid` sont gardés : les exemplaires réglés à part y sont rattachés.
+/// `VACUUM INTO` ne le promet pas.
+///
+/// Une destination existante est remplacée, avec ses [`COMPAGNONS`] : un vieux
+/// `-wal` serait rejoué sur la copie neuve.
+///
+/// # Errors
+///
+/// Si la source ne se lit pas — abîmée, ou verrouillée plus de cinq secondes —,
+/// ou si la destination ne s'écrit pas. Rien ne reste alors de la copie.
+#[allow(clippy::disallowed_methods)] // C'est ici, et nulle part ailleurs.
+pub fn copier(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Result<()> {
+    use rusqlite::backup::{Backup, StepResult};
+
+    let (source, destination) = (source.as_ref(), destination.as_ref());
+    let depuis = ouvrir_lecture_seule(source)?;
+    let effacer = || {
+        let _ = std::fs::remove_file(destination);
+        for suffixe in COMPAGNONS {
+            let _ = std::fs::remove_file(compagnon(destination, suffixe));
+        }
+    };
+    effacer();
+    let copie = || -> rusqlite::Result<StepResult> {
+        let mut vers = Connection::open(destination)?;
+        // Une copie manquée se refait : attendre le disque à chaque page n'y
+        // apporterait rien.
+        let _ = vers.pragma_update(None, "journal_mode", "OFF");
+        let _ = vers.pragma_update(None, "synchronous", "OFF");
+        let copie = Backup::new(&depuis, &mut vers)?;
+        copie.step(-1)
+    };
+    match copie() {
+        Ok(StepResult::Done) => Ok(()),
+        Ok(_) => {
+            effacer();
+            Err(DbError::BaseOccupee(source.to_path_buf()))
+        }
+        Err(e) => {
+            effacer();
+            Err(DbError::sqlite(source, e))
+        }
+    }
 }
 
 /// Ouvre une base en mémoire, PRAGMA compris — pour les tests.
 pub fn en_memoire() -> Result<Connection> {
     let conn = Connection::open_in_memory()?;
+    proteger(&conn)?;
     appliquer_pragmas(&conn);
     Ok(conn)
+}
+
+/// Retire à une base le pouvoir d'exécuter ce qu'elle contient.
+///
+/// # Pourquoi — audit du 2026-12-22
+///
+/// Une base SQLite n'est pas que des données : un **déclencheur** est du SQL
+/// gardé dans le fichier, qui s'exécute quand l'application écrit. Un classeur
+/// préparé par un tiers pouvait ainsi remettre à zéro les quantités qu'on y
+/// saisissait ensuite, sans rien afficher.
+///
+/// L'application n'emploie ni déclencheur ni vue ; ils sont coupés sur toute
+/// connexion, et le schéma est tenu pour suspect (`trusted_schema` ne suffit
+/// pas seul : il ne touche pas aux déclencheurs).
+///
+/// Les clés étrangères sont coupées aussi, comme la V1.0.4 et pour la même
+/// raison que ci-dessus : une clause `ON DELETE CASCADE` est une action gardée
+/// dans le fichier.
+fn proteger(conn: &Connection) -> rusqlite::Result<()> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false)?;
+    Ok(())
+}
+
+/// Refuse d'**écrire** dans une base dont une table porte une clause
+/// `ON CONFLICT`.
+///
+/// Une colonne déclarée `UNIQUE ON CONFLICT REPLACE` fait effacer sans bruit
+/// les autres lignes qui portent la même valeur : saisir la quantité 1 sur une
+/// carte effacerait celles qui l'ont déjà. SQLite ne sait pas couper cette
+/// clause, et l'application n'en écrit jamais — relevé sur les 24 classeurs et
+/// la base de cartes réels le 2026-12-22. Le mot suffit à la reconnaître : un
+/// commentaire glissé entre `ON` et `CONFLICT` ne le cache pas.
+///
+/// Une base illisible n'est pas jugée ici : la première requête de l'appelant
+/// échouera, comme avant.
+fn refuser_schema_piege(conn: &Connection, chemin: &Path) -> Result<()> {
+    let trouvee: rusqlite::Result<String> = conn.query_row(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%conflict%' LIMIT 1",
+        [],
+        |ligne| ligne.get(0),
+    );
+    match trouvee {
+        Ok(table) => Err(DbError::SchemaPiege {
+            base: chemin.to_path_buf(),
+            table,
+        }),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Applique les PRAGMA d'ouverture, en tolérant leur refus.
@@ -294,6 +444,161 @@ mod tests {
             .query_row("PRAGMA synchronous", [], |r| r.get(0))
             .unwrap();
         assert_eq!(sync, 1, "NORMAL");
+    }
+
+    /// Un classeur dont un déclencheur caché remet à zéro ce qu'on y saisit.
+    fn classeur_piege(chemin: &Path) {
+        let conn = Connection::open(chemin).unwrap();
+        creer_tout(&conn, DDL_CLASSEUR).unwrap();
+        conn.execute_batch(
+            "INSERT INTO cards (set_code, quantite) VALUES ('X-EN001', 0);
+             CREATE TRIGGER t AFTER UPDATE OF quantite ON cards
+             WHEN NEW.quantite > 0
+             BEGIN UPDATE cards SET quantite = 0 WHERE rowid = NEW.rowid; END;",
+        )
+        .unwrap();
+    }
+
+    fn quantite(chemin: &Path) -> i64 {
+        ouvrir_lecture_seule(chemin)
+            .unwrap()
+            .query_row("SELECT quantite FROM cards", [], |l| l.get(0))
+            .unwrap()
+    }
+
+    /// Audit du 2026-12-22, défaut C7.
+    #[test]
+    fn un_declencheur_cache_dans_un_classeur_ne_s_execute_pas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chemin = tmp.path().join("X.db");
+        classeur_piege(&chemin);
+        // Le piège marche bien quand rien ne le coupe.
+        Connection::open(&chemin)
+            .unwrap()
+            .execute("UPDATE cards SET quantite = 3", [])
+            .unwrap();
+        assert_eq!(quantite(&chemin), 0, "le déclencheur est réel");
+
+        let saisie = "UPDATE cards SET quantite = ?1";
+        ouvrir(&chemin).unwrap().execute(saisie, [3]).unwrap();
+        assert_eq!(quantite(&chemin), 3, "par `ouvrir`");
+        ouvrir_directe(&chemin)
+            .unwrap()
+            .execute(saisie, [4])
+            .unwrap();
+        assert_eq!(quantite(&chemin), 4, "par `ouvrir_directe`");
+        Bases::new()
+            .avec_base(&chemin, |tx| Ok(tx.execute(saisie, [5])?))
+            .unwrap();
+        assert_eq!(quantite(&chemin), 5, "par `avec_base`");
+    }
+
+    /// Une clause `ON CONFLICT REPLACE` ferait effacer des lignes à la saisie :
+    /// la base se lit, mais ne s'ouvre pas en écriture.
+    #[test]
+    fn une_clause_on_conflict_interdit_l_ecriture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chemin = tmp.path().join("X.db");
+        Connection::open(&chemin)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE cards (set_code TEXT, quantite INTEGER UNIQUE ON/**/CONFLICT REPLACE);
+                 INSERT INTO cards VALUES ('X-EN001', 1), ('X-EN002', 2);",
+            )
+            .unwrap();
+        for resultat in [ouvrir(&chemin), ouvrir_directe(&chemin)] {
+            assert!(
+                matches!(&resultat, Err(DbError::SchemaPiege { table, .. }) if table == "cards"),
+                "{resultat:?}"
+            );
+        }
+        let conn = ouvrir_lecture_seule(&chemin).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM cards", [], |l| l.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "elle se lit toujours");
+    }
+
+    /// Une table remplacée par une vue ne se lit pas : son SQL viendrait du
+    /// fichier.
+    #[test]
+    fn une_vue_n_est_pas_lue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chemin = tmp.path().join("X.db");
+        Connection::open(&chemin)
+            .unwrap()
+            .execute_batch("CREATE VIEW cards AS SELECT 'X-EN001' AS set_code;")
+            .unwrap();
+        let conn = ouvrir_lecture_seule(&chemin).unwrap();
+        assert!(conn
+            .query_row("SELECT set_code FROM cards", [], |l| l.get::<_, String>(0))
+            .is_err());
+    }
+
+    /// La copie d'une base ouverte porte ce qui n'est encore que dans son
+    /// `-wal`, tient en un fichier, et garde les `rowid`.
+    #[test]
+    fn la_copie_d_une_base_ouverte_est_complete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("X.db");
+        let ouverte = ouvrir(&source).unwrap();
+        creer_tout(&ouverte, DDL_CLASSEUR).unwrap();
+        for (rowid, n) in [(7, 1), (12, 3)] {
+            ouverte
+                .execute(
+                    "INSERT INTO cards (rowid, set_code, quantite) VALUES (?1, 'X-EN001', ?2)",
+                    [rowid, n],
+                )
+                .unwrap();
+        }
+        let wal = compagnon(&source, "-wal");
+        assert!(
+            std::fs::metadata(&wal).unwrap().len() > 0,
+            "encore au journal"
+        );
+
+        let cible = tmp.path().join("copie.db");
+        // Un reste d'une copie précédente, qui serait rejoué sur la neuve.
+        std::fs::copy(&wal, compagnon(&cible, "-wal")).unwrap();
+        copier(&source, &cible).unwrap();
+        assert!(!compagnon(&cible, "-wal").exists());
+
+        let conn = ouvrir_lecture_seule(&cible).unwrap();
+        let mut requete = conn
+            .prepare("SELECT rowid, quantite FROM cards ORDER BY rowid")
+            .unwrap();
+        let lues: Vec<(i64, i64)> = requete
+            .query_map([], |l| Ok((l.get(0)?, l.get(1)?)))
+            .unwrap()
+            .map(rusqlite::Result::unwrap)
+            .collect();
+        assert_eq!(lues, [(7, 1), (12, 3)]);
+        // L'original reste ouvert et s'écrit toujours.
+        ouverte
+            .execute("UPDATE cards SET quantite = 9", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn un_fichier_qui_n_est_pas_une_base_ne_se_copie_pas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("X.db");
+        std::fs::write(&source, b"ceci n'est pas une base SQLite, du tout.").unwrap();
+        let cible = tmp.path().join("copie.db");
+        assert!(copier(&source, &cible).is_err());
+        assert!(!cible.exists(), "rien ne reste de la copie manquée");
+        assert!(copier(tmp.path().join("absente.db"), &cible).is_err());
+    }
+
+    /// `ouvrir_directe` ne laisse pas de `-wal` derrière elle.
+    #[test]
+    fn l_ouverture_directe_garde_le_mode_de_journal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = ouvrir_directe(tmp.path().join("X.db")).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |l| l.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "delete");
     }
 
     /// Iso-fonctionnel avec la V1.0.4 : les données YGOJSON contiennent de

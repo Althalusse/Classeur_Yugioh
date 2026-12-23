@@ -153,6 +153,10 @@ fn illustration_du_scan(card_image_id: i64, url: Option<&str>, set_code: &str) -
 ///
 /// Portage de `get_image_filename_from_url` : le *basename* du chemin de
 /// l'URL, sans la requête ni le fragment.
+///
+/// Seulement s'il s'agit d'un simple nom ([`ygo_core::surete::nom_simple`]) :
+/// joint à `img/small`, `\\serveur\partage\x.png` ferait contacter ce serveur à
+/// l'ouverture du classeur (audit du 2026-12-22, piste V2).
 #[must_use]
 pub fn fichier_depuis_url(url: &str) -> Option<String> {
     if url.is_empty() {
@@ -165,7 +169,7 @@ pub fn fichier_depuis_url(url: &str) -> Option<String> {
         .map_or("", |(_hote, reste)| reste);
     let chemin = chemin.split(['?', '#']).next().unwrap_or_default();
     let base = chemin.rsplit('/').next().unwrap_or_default();
-    (!base.is_empty()).then(|| base.to_owned())
+    ygo_core::surete::nom_simple(base).then(|| base.to_owned())
 }
 
 /// Charge les cartes d'un classeur, triées comme l'utilisateur le demande.
@@ -1968,7 +1972,7 @@ mod tests {
                 let ecart = nb_doubles_pages(n, g) - nb_feuilles(n, g);
                 assert_eq!(
                     ecart,
-                    usize::from(pages % 2 == 0),
+                    usize::from(pages.is_multiple_of(2)),
                     "{colonnes}×{lignes}, {n} cartes, {pages} pages"
                 );
             }
@@ -2373,6 +2377,13 @@ mod tests {
         assert_eq!(fichier_depuis_url(""), None);
         assert_eq!(fichier_depuis_url("https://exemple.com/"), None);
         assert_eq!(fichier_depuis_url("https://exemple.com"), None);
+        // Ce que Windows lirait comme un autre dossier ou un autre poste.
+        assert_eq!(
+            fichier_depuis_url(r"https://exemple.com/a/\\serveur\partage\x.png"),
+            None
+        );
+        assert_eq!(fichier_depuis_url(r"https://exemple.com/..\x.png"), None);
+        assert_eq!(fichier_depuis_url("https://exemple.com/a/C:x.png"), None);
     }
 
     // ── La taille adaptative ────────────────────────────────────────────────

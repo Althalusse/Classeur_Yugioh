@@ -483,6 +483,15 @@ pub fn construire(
 /// créée qu'à l'usage, et une installation qui n'a jamais scanné d'anomalie
 /// n'a pas de table `anomalies`.
 ///
+/// # Le SQL de l'ancienne base n'est pas un script — 2026-12-22
+///
+/// Ce `sql` est du texte pris dans un fichier, et ce fichier peut venir d'un
+/// autre : `execute_batch` l'exécutait en entier, donc aussi ce qui suivait le
+/// `CREATE TABLE` — un `ATTACH` vers une autre base, un effacement. Il ne
+/// passe plus que s'il commence comme SQLite l'écrit lui-même, et par
+/// `execute`, qui refuse plus d'une instruction. Une définition refusée fait
+/// sauter la table, avec une ligne au journal : elle se refait à l'usage.
+///
 /// # Errors
 ///
 /// Rend une erreur si l'une des deux bases est inutilisable. Une ancienne base
@@ -509,8 +518,19 @@ pub fn reprendre_tables_hors_init(
         let Some(ddl) = objet_sql(&conn, "table", table, nouvelle)? else {
             continue;
         };
-        conn.execute_batch(&ddl)
-            .map_err(|e| DbError::sqlite(nouvelle, e))?;
+        if !est_une_creation(&ddl, &["CREATE TABLE "]) {
+            tracing::warn!(
+                table,
+                "table de l'ancienne base écartée : sa définition n'est pas celle d'une table"
+            );
+            continue;
+        }
+        // `execute` et non `execute_batch` : une seule instruction. Voir
+        // « Le SQL de l'ancienne base n'est pas un script » ci-dessus.
+        if let Err(e) = conn.execute(&ddl, []) {
+            tracing::warn!(table, erreur = %e, "table de l'ancienne base écartée");
+            continue;
+        }
         let lignes = conn
             .execute(
                 &format!("INSERT INTO main.{table} SELECT * FROM ancienne.{table}"),
@@ -518,8 +538,18 @@ pub fn reprendre_tables_hors_init(
             )
             .map_err(|e| DbError::sqlite(nouvelle, e))?;
         for index in index_de(&conn, table, nouvelle)? {
-            conn.execute_batch(&index)
-                .map_err(|e| DbError::sqlite(nouvelle, e))?;
+            if !est_une_creation(&index, &["CREATE INDEX ", "CREATE UNIQUE INDEX "]) {
+                tracing::warn!(
+                    table,
+                    "index écarté : sa définition n'est pas celle d'un index"
+                );
+                continue;
+            }
+            // Un index ne porte aucune donnée : s'en passer ralentit, perdre
+            // la mise à jour coûterait plus.
+            if let Err(e) = conn.execute(&index, []) {
+                tracing::warn!(table, erreur = %e, "index de l'ancienne base écarté");
+            }
         }
         reprises.push((table.to_owned(), lignes));
     }
@@ -527,6 +557,15 @@ pub fn reprendre_tables_hors_init(
     conn.execute_batch("DETACH DATABASE ancienne")
         .map_err(|e| DbError::sqlite(nouvelle, e))?;
     Ok(reprises)
+}
+
+/// Ce texte commence-t-il comme une définition écrite par SQLite, et sans la
+/// clause que [`crate::connexion::ouvrir`] refuse ?
+///
+/// SQLite réécrit toujours le début : `CREATE TABLE <nom>`, en capitales et
+/// avec une seule espace, quelle que soit la requête d'origine.
+fn est_une_creation(sql: &str, debuts: &[&str]) -> bool {
+    debuts.iter().any(|d| sql.starts_with(d)) && !sql.to_ascii_lowercase().contains("conflict")
 }
 
 /// Le `CREATE …` d'un objet de la base attachée, s'il existe.
@@ -569,6 +608,26 @@ fn index_de(conn: &rusqlite::Connection, table: &str, base: &Path) -> Result<Vec
         sql.push(ligne.map_err(|e| DbError::sqlite(base, e))?);
     }
     Ok(sql)
+}
+
+/// Refuse une construction sans carte ou sans tirage, **avant** qu'elle ne
+/// soit validée.
+///
+/// [`verifier`] le constatait aussi, mais après coup : la bonne base était déjà
+/// remplacée. Appelée dans la transaction, l'erreur l'annule — y compris quand
+/// la base en service est réécrite sur place.
+///
+/// # Errors
+///
+/// [`DbError::BaseIncomplete`] si l'un des deux comptages est nul.
+pub fn refuser_vide(comptages: &Comptages) -> Result<()> {
+    if comptages.cartes == 0 || comptages.tirages == 0 {
+        return Err(DbError::BaseIncomplete {
+            cartes: comptages.cartes,
+            tirages: comptages.tirages,
+        });
+    }
+    Ok(())
 }
 
 /// Vérifie qu'une base initialisée est utilisable.
@@ -697,7 +756,7 @@ mod tests {
             set_uuid: "s1".into(),
             locale_key: langue.into(),
             card_uuid: carte.into(),
-            card_image_uuid: Some(format!("i{}", &carte[1..])),
+            card_image_uuid: Some(format!("i{}", carte.get(1..).unwrap())),
             set_code: Some(code.into()),
             rarity: "Ultra Rare".into(),
             edition: "1st".into(),
@@ -1105,6 +1164,111 @@ mod tests {
             )
             .unwrap();
         assert_eq!(index, 1, "l'index de l'ancienne base doit être repris");
+    }
+
+    /// Audit du 2026-12-22, défaut C2 : la définition d'une table prise dans
+    /// l'ancienne base était exécutée comme un script.
+    #[test]
+    fn le_sql_cache_dans_l_ancienne_base_n_est_pas_execute() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ancienne = tmp.path().join("ancienne.db");
+        let nouvelle = tmp.path().join("nouvelle.db");
+        let temoin = tmp.path().join("temoin.db");
+        let victime = tmp.path().join("victime.db");
+        rusqlite::Connection::open(&victime)
+            .unwrap()
+            .execute_batch("CREATE TABLE cards (quantite INTEGER); INSERT INTO cards VALUES (3);")
+            .unwrap();
+        {
+            let conn = rusqlite::Connection::open(&ancienne).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE anomalies (nom TEXT);
+                 INSERT INTO anomalies VALUES ('Dragon');
+                 CREATE TABLE overframe_sync (set_prefix TEXT PRIMARY KEY, revid INTEGER);
+                 INSERT INTO overframe_sync VALUES ('LOCR', 1);",
+            )
+            .unwrap();
+            // La seule façon de cacher un script dans une définition.
+            conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+                .unwrap();
+            conn.pragma_update(None, "writable_schema", true).unwrap();
+            let script = format!(
+                "CREATE TABLE anomalies (nom TEXT);
+                 ATTACH '{}' AS t; CREATE TABLE t.x (a);
+                 ATTACH '{}' AS v; UPDATE v.cards SET quantite = 0;",
+                temoin.display(),
+                victime.display()
+            );
+            conn.execute(
+                "UPDATE sqlite_master SET sql = ?1 WHERE name = 'anomalies'",
+                [script],
+            )
+            .unwrap();
+        }
+        drop(crate::connexion::ouvrir(&nouvelle).unwrap());
+
+        // Deux barrières. SQLite, depuis la version embarquée en 2.0.21, tient
+        // une telle base pour corrompue et refuse de la lire ; s'il la lisait,
+        // la table piégée serait sautée et l'autre reprise.
+        if let Ok(reprises) = reprendre_tables_hors_init(&nouvelle, &ancienne) {
+            assert_eq!(reprises, vec![("overframe_sync".to_owned(), 1)]);
+        }
+        assert!(!temoin.exists(), "aucun fichier créé ailleurs");
+        let quantite: i64 = crate::connexion::ouvrir_lecture_seule(&victime)
+            .unwrap()
+            .query_row("SELECT quantite FROM cards", [], |l| l.get(0))
+            .unwrap();
+        assert_eq!(quantite, 3, "l'autre base n'est pas touchée");
+    }
+
+    /// Une définition qui n'est pas celle d'une table, ou qui rendrait la base
+    /// neuve impossible à ouvrir en écriture, est écartée.
+    #[test]
+    fn une_definition_inhabituelle_est_ecartee() {
+        for refusee in [
+            "ATTACH 'x.db' AS x",
+            "create table anomalies (a)",
+            "CREATE TRIGGER anomalies AFTER INSERT ON cards BEGIN SELECT 1; END",
+            "CREATE TABLE anomalies (a UNIQUE ON Conflict REPLACE)",
+            "",
+        ] {
+            assert!(!est_une_creation(refusee, &["CREATE TABLE "]), "{refusee}");
+        }
+        assert!(est_une_creation(
+            "CREATE TABLE anomalies (id INTEGER PRIMARY KEY)",
+            &["CREATE TABLE "]
+        ));
+        // Ce qui suit la première instruction n'est jamais exécuté : c'est la
+        // raison d'être d'`execute` à la place d'`execute_batch`.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(matches!(
+            conn.execute("CREATE TABLE a (x); CREATE TABLE b (x)", []),
+            Err(rusqlite::Error::MultipleStatement)
+        ));
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |l| l.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    /// Audit du 2026-12-22, défaut C12.
+    #[test]
+    fn une_base_sans_tirage_est_refusee() {
+        let bon = Comptages {
+            cartes: 2,
+            tirages: 3,
+            ..Comptages::default()
+        };
+        assert!(refuser_vide(&bon).is_ok());
+        for vide in [
+            Comptages { tirages: 0, ..bon },
+            Comptages { cartes: 0, ..bon },
+        ] {
+            assert!(matches!(
+                refuser_vide(&vide),
+                Err(DbError::BaseIncomplete { .. })
+            ));
+        }
     }
 
     /// Une ancienne base absente est le premier démarrage, pas une erreur.

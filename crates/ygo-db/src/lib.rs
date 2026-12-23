@@ -32,6 +32,8 @@
 //! détection d'anomalies, la passe Overframe et les artworks Yugipedia.
 
 #![forbid(unsafe_code)]
+// Les tests fabriquent leurs bases à la main (cf. `clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod connexion;
 pub mod error;

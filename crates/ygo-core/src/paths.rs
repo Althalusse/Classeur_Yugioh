@@ -228,8 +228,9 @@ impl Paths {
     /// Pour trouver la cover réellement présente, voir [`Self::chercher_cover`] :
     /// cinq extensions sont possibles, et celle-ci n'en construit qu'une.
     pub fn cover_ext(&self, code_set: &str, extension: &str) -> PathBuf {
+        let code = code_set.to_uppercase();
         self.img_boosters()
-            .join(format!("{}.{extension}", code_set.to_uppercase()))
+            .join(format!("{}.{extension}", nom_de_dossier(&code)))
     }
 
     /// La cover locale d'un set, si elle existe.

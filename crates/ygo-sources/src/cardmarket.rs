@@ -48,7 +48,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, SourceError};
 use crate::http::{
-    ClientHttp, BACKOFF_BASE, DELAI_TELECHARGEMENT, STATUTS_A_REESSAYER, TENTATIVES,
+    adresse_sure, ClientHttp, BACKOFF_BASE, DELAI_TELECHARGEMENT, MAX_PRIX, STATUTS_A_REESSAYER,
+    TENTATIVES,
 };
 
 /// Racine des fichiers publics.
@@ -316,6 +317,9 @@ async fn telecharger_un(
     fichier: Fichier,
     precedent: Option<&EtatFichier>,
 ) -> Result<Reponse> {
+    if !adresse_sure(url) {
+        return Err(SourceError::AdresseRefusee(url.to_owned()));
+    }
     let mut derniere: Option<SourceError> = None;
     for tentative in 0..TENTATIVES {
         if tentative > 0 {
@@ -397,9 +401,15 @@ async fn ecrire_corps(
     let mut flux = reponse.bytes_stream();
     while let Some(morceau) = flux.next().await {
         let morceau = morceau.map_err(|e| SourceError::reseau(url, e))?;
+        octets += u64::try_from(morceau.len()).unwrap_or(0);
+        if octets > MAX_PRIX {
+            return Err(SourceError::TropVolumineux {
+                url: url.to_owned(),
+                maximum: MAX_PRIX,
+            });
+        }
         tmp.write_all(&morceau)
             .map_err(|e| SourceError::io(tmp.path(), e))?;
-        octets += u64::try_from(morceau.len()).unwrap_or(0);
     }
     tmp.flush().map_err(|e| SourceError::io(tmp.path(), e))?;
     // Une page d'erreur servie en 200 ne doit pas remplacer un bon fichier.

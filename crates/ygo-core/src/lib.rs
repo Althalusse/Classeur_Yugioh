@@ -31,6 +31,7 @@
 //! | [`version`] | lecture de `bdd/last_update.txt` |
 //! | [`cardmarket`] | *(nouveau, sans équivalent Python)* lien vers la page Cardmarket d'une carte |
 //! | [`log`]     | `module/logger_app.py` |
+//! | [`surete`]  | *(nouveau, sans équivalent Python)* contrôle des textes venus d'ailleurs — noms de fichiers, chemins, numéros |
 
 #![forbid(unsafe_code)]
 
@@ -43,6 +44,7 @@ pub mod modele;
 pub mod numero_version;
 pub mod paths;
 pub mod rarity;
+pub mod surete;
 pub mod tri;
 pub mod version;
 

@@ -24,7 +24,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::Result;
 
 /// DDL de `bdd/cardinfo.db` — 11 tables, 10 index.
 ///
@@ -290,11 +290,7 @@ pub fn comparer(
 /// Ouvre une base existante et vérifie son schéma contre un DDL de référence.
 pub fn verifier_fichier(chemin: impl AsRef<Path>, ddl: &str) -> Result<Vec<Divergence>> {
     let chemin = chemin.as_ref();
-    let conn = Connection::open_with_flags(
-        chemin,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| DbError::sqlite(chemin, e))?;
+    let conn = crate::connexion::ouvrir_lecture_seule(chemin)?;
     verifier(&conn, ddl)
 }
 

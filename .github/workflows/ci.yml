@@ -4,6 +4,15 @@ on:
   push:
   pull_request:
 
+# Rien ici n'a besoin d'écrire dans le dépôt : le jeton donné aux étapes ne
+# permet que de lire (audit du 2026-12-22).
+permissions:
+  contents: read
+
+# Chaque action est figée par l'empreinte de son commit : une étiquette comme
+# « v4 » peut être déplacée par qui prend la main sur l'action. La version est
+# en commentaire. Pour en changer : git ls-remote https://github.com/<action>
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -13,43 +22,57 @@ jobs:
     name: Qualité et tests
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Chaîne d'outils
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+
+      # La version de rust-toolchain.toml.
+      - name: Chaîne d'outils
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-09
+        with:
+          toolchain: 1.95.0
           components: clippy, rustfmt
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # NF-6 : clippy vert, `unwrap()` et `expect()` interdits hors tests.
       - name: Format
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Documentation
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --no-deps --locked
 
-  licences:
-    name: Licences (GPLv3-compatibles)
+  dependances:
+    name: Dépendances (licences et failles connues)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@cargo-deny
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-09
+        with:
+          toolchain: 1.95.0
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-deny
       # §3.8 : toute licence non listée dans deny.toml fait échouer la CI.
-      - run: cargo deny check licenses
+      - run: cargo deny --locked check licenses
+      # Une faille publiée sur une bibliothèque utilisée fait échouer la CI.
+      - run: cargo deny --locked check advisories
 
   i18n:
     name: Traductions FR/EN
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # §3.6 : fr.json et en.json doivent avoir exactement le même jeu de clés.
       - name: Jeux de clés identiques
         shell: bash
@@ -73,7 +96,9 @@ jobs:
     name: Règles d'architecture
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # R1 : ygo-core ne dépend ni du réseau, ni de SQLite, ni de l'interface.
       # La vérification est volontairement brutale : une simple recherche dans
       # le manifeste. Elle échoue tôt et pour une raison lisible.

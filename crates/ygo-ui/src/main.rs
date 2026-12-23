@@ -85,6 +85,9 @@ fn main() -> eframe::Result<()> {
     // le fichier et perd les dernières lignes — exactement celles qui
     // expliquent un arrêt.
     let paths = ygo_core::paths::Paths::depuis_racine(&racine);
+    // Un arrêt brutal se dit : l'exécutable publié s'arrête net, sans rien
+    // afficher ni laisser au journal le temps d'écrire sa dernière ligne.
+    ygo_core::log::consigner_les_arrets(paths.crash_log(), env!("CARGO_PKG_VERSION"));
     let _journal = match ygo_core::log::installer(paths.logs()) {
         Ok(garde) => {
             ygo_core::log::entete_session(env!("CARGO_PKG_VERSION"));
@@ -152,6 +155,21 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(application))
         }),
     )
+}
+
+/// Un lien vers la page d'une version — s'il mène bien à GitHub.
+///
+/// L'adresse vient de la réponse de l'API : n'importe quelle autre serait
+/// ouverte par le navigateur, ou par le programme qui la prend en charge. Une
+/// adresse d'ailleurs est remplacée par la page des versions du projet.
+fn lien_github(ui: &mut egui::Ui, texte: &str, page: &str) -> egui::Response {
+    let sienne = format!("{}/releases", ygo_sources::http::CONTACT);
+    let page = if ygo_core::surete::page_github(page) {
+        page
+    } else {
+        sienne.as_str()
+    };
+    ui.hyperlink_to(texte, page)
 }
 
 /// Les classeurs doivent-ils être réalignés sur Yugipedia à ce démarrage ?
@@ -462,8 +480,8 @@ impl Application {
                     if ui
                         .button("⟳ Mettre à jour")
                         .on_hover_text(
-                            "Environ 35 Mo, moins d'une minute — vos classeurs \
-                             ne sont pas touchés",
+                            "Environ 35 Mo, puis les classeurs sont réalignés sur la \
+                             nouvelle base — copiés avant ; vos quantités ne changent pas",
                         )
                         .clicked()
                     {
@@ -537,14 +555,14 @@ impl Application {
                                     .on_hover_text(
                                         "Télécharge la nouvelle version, vérifie son empreinte, \
                                          sauvegarde vos classeurs, puis la met en place. \
-                                         Vos classeurs, images et réglages ne sont pas touchés.",
+                                         Vos quantités, images et réglages ne changent pas.",
                                     )
                                     .clicked()
                                 {
                                     installer = true;
                                 }
                             } else {
-                                ui.hyperlink_to("Voir sur GitHub", &d.page).on_hover_text(
+                                lien_github(ui, "Voir sur GitHub", &d.page).on_hover_text(
                                     "Cette Release ne joint pas ygo-ui.exe avec une \
                                      empreinte vérifiable : à télécharger depuis sa page",
                                 );
@@ -604,7 +622,7 @@ impl Application {
                             if ui.button("Réessayer").clicked() {
                                 installer = true;
                             }
-                            ui.hyperlink_to("Voir sur GitHub", &dispo.page);
+                            lien_github(ui, "Voir sur GitHub", &dispo.page);
                         });
                     }
                     EtatAppli::Inconnu | EtatAppli::AJour => {}
@@ -662,9 +680,41 @@ impl Application {
                     }
                 });
                 ui.separator();
-                ui.hyperlink_to("Page de la version sur GitHub", &d.page);
+                lien_github(ui, "Page de la version sur GitHub", &d.page);
             });
         self.notes_appli = ouverte;
+    }
+
+    /// Ce que les passes ont fait ou n'ont pas pu faire, jusqu'à ce qu'on le
+    /// ferme ([`ygo_ui::telechargements::Avis`]).
+    fn bandeau_avis(&mut self, ui: &mut egui::Ui) {
+        let avis = self.images.etat().avis();
+        if avis.is_empty() {
+            return;
+        }
+        let mut fermer = false;
+        egui::Panel::top("avis").show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                // ✖ (U+2716) : cf. la note du bandeau d'erreur.
+                fermer = ui.button("✖").on_hover_text("Fermer").clicked();
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    for a in avis {
+                        let texte = egui::RichText::new(&a.texte);
+                        ui.label(if a.alerte {
+                            texte.color(ui.visuals().warn_fg_color)
+                        } else {
+                            texte
+                        });
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        });
+        if fermer {
+            self.images.etat_mut().fermer_avis();
+        }
     }
 
     /// La bande de progression, au-dessus des écrans.
@@ -790,7 +840,11 @@ impl eframe::App for Application {
         if !matches!(self.ecran, Ecran::Initialisation(_)) {
             self.bandeau_appli(ui);
             self.bandeau_maj(ui);
+            self.bandeau_avis(ui);
             self.bande_images(ui);
+        } else {
+            // Le premier lancement montre lui-même ce qui a échoué.
+            self.images.etat_mut().fermer_avis();
         }
 
         match &mut self.ecran {

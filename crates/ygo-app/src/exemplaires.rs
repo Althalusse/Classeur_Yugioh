@@ -78,6 +78,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension};
 
 use ygo_core::paths::Paths;
+use ygo_core::surete::QUANTITE_MAX;
 
 use crate::error::{AppError, Result};
 
@@ -348,9 +349,12 @@ impl Exemplaires {
     /// assert_eq!(ex.a_part.len(), 1);
     /// assert_eq!(ex.standards(), 0);
     /// ```
+    ///
+    /// La quantité est ramenée à [`QUANTITE_MAX`] : les exemplaires se montrent
+    /// un par un, et une base venue d'ailleurs peut en annoncer des milliards.
     #[must_use]
     pub fn depuis(quantite: i64, commun: Etat, mut a_part: Vec<(i64, Etat)>) -> Self {
-        let quantite = quantite.max(0);
+        let quantite = quantite.clamp(0, QUANTITE_MAX);
         a_part.sort_by_key(|(id, _)| *id);
         a_part.retain(|(_, e)| *e != commun);
         a_part.truncate(usize::try_from(quantite).unwrap_or(0));
@@ -586,7 +590,7 @@ pub fn lire(conn: &Connection, rowid: i64) -> Result<Option<Exemplaires>> {
 
 /// Écrit la quantité d'une ligne, et le drapeau qui en découle.
 fn ecrire_quantite(conn: &Connection, rowid: i64, quantite: i64) -> Result<usize> {
-    let quantite = quantite.max(0);
+    let quantite = quantite.clamp(0, QUANTITE_MAX);
     Ok(conn.execute(
         "UPDATE cards SET possessed = ?1, quantite = ?2 WHERE rowid = ?3",
         (i64::from(quantite > 0), quantite, rowid),
@@ -625,7 +629,7 @@ pub fn regler_quantite(
     quantite: i64,
     defauts: &Defauts,
 ) -> Result<usize> {
-    let quantite = quantite.max(0);
+    let quantite = quantite.clamp(0, QUANTITE_MAX);
     let avant: Option<i64> = conn
         .query_row(
             "SELECT COALESCE(quantite, 0) FROM cards WHERE rowid = ?1",
@@ -724,7 +728,7 @@ pub fn remplacer(
     commun: &Etat,
     a_part: &[(Etat, i64)],
 ) -> Result<usize> {
-    let quantite = quantite.max(0);
+    let quantite = quantite.clamp(0, QUANTITE_MAX);
     let n = conn.execute(
         "UPDATE cards SET possessed = ?1, quantite = ?2, qualite = ?3, edition = ?4
           WHERE rowid = ?5",

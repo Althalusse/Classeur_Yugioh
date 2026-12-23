@@ -410,7 +410,11 @@ fn ecrire(
 
     if !options.via_fichier_temporaire {
         return Ok(bases.avec_base(definitive, |tx| {
-            ygo_db::init::construire(tx, cartes, sets, tirages)
+            let c = ygo_db::init::construire(tx, cartes, sets, tirages)?;
+            // Une erreur ici annule la transaction : la base en service reste
+            // ce qu'elle était.
+            ygo_db::init::refuser_vide(&c)?;
+            Ok(c)
         })?);
     }
 
@@ -430,11 +434,26 @@ fn ecrire(
     // construction, avec leur DDL — cf. `reprendre_tables_hors_init`.
     let overrides = lire_overrides(definitive)?;
 
-    let comptages = bases.avec_base(&provisoire, |tx| {
-        let c = ygo_db::init::construire(tx, cartes, sets, tirages)?;
-        restaurer_overrides(tx, &overrides)?;
-        Ok(c)
-    })?;
+    // La base neuve est jugée AVANT de remplacer l'ancienne — défaut C12 de
+    // l'audit du 2026-12-22 : la vérification venait après le renommage, et une
+    // archive publiée incomplète laissait l'installation sans aucun tirage.
+    let construite = bases
+        .avec_base(&provisoire, |tx| {
+            let c = ygo_db::init::construire(tx, cartes, sets, tirages)?;
+            ygo_db::init::refuser_vide(&c)?;
+            restaurer_overrides(tx, &overrides)?;
+            Ok(c)
+        })
+        .and_then(|c| ygo_db::init::verifier(&provisoire).map(|()| c));
+    let comptages = match construite {
+        Ok(c) => c,
+        Err(e) => {
+            for suffixe in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffixe}", provisoire.display()));
+            }
+            return Err(e.into());
+        }
+    };
 
     // Les tables hors périmètre d'init — `anomalies`, `overframe_sync`,
     // `card_images_externes` — se reprennent ICI, sur la base provisoire et
@@ -499,6 +518,28 @@ fn lire_overrides(base: &Path) -> Result<Vec<LigneOverride>> {
             return Ok(Vec::new());
         }
     };
+    match overrides_de(&conn) {
+        Ok(lignes) => Ok(lignes),
+        // Une base abîmée — ou piégée : depuis la version embarquée en 2.0.21,
+        // SQLite refuse de lire un schéma qui cache des instructions — ne doit
+        // pas empêcher de la refaire : c'est justement ce qu'on fait ici. Toute
+        // autre erreur (base verrouillée…) arrête : les corrections manuelles
+        // existent peut-être, et seraient perdues.
+        Err(e)
+            if matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            ) =>
+        {
+            tracing::warn!(erreur = %e, "base existante abîmée — aucune correction reprise");
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Les lignes de `cards_overrides`, vides si la table n'existe pas.
+fn overrides_de(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<LigneOverride>> {
     let existe: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='cards_overrides'",
         [],
@@ -778,6 +819,72 @@ mod tests {
             !paths.cardinfo_db().exists(),
             "aucune base ne doit être écrite quand YGOJSON est vide"
         );
+    }
+
+    /// Reconstruire sert d'abord quand la base est abîmée : l'ancienne ne se lit
+    /// plus du tout, et c'est elle qu'on remplace.
+    #[tokio::test]
+    async fn une_base_abimee_se_reconstruit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sources = tmp.path().join("sources");
+        std::fs::create_dir_all(&sources).unwrap();
+        let paths = Paths::depuis_racine(tmp.path().join("install"));
+        std::fs::create_dir_all(paths.bdd()).unwrap();
+        std::fs::write(paths.cardinfo_db(), vec![0x5A_u8; 8192]).unwrap();
+
+        let c = initialiser(&paths, &Options::hors_ligne(archive(&sources)), None)
+            .await
+            .unwrap();
+        assert_eq!((c.cartes, c.tirages), (2, 4));
+        ygo_db::init::verifier(&paths.cardinfo_db()).unwrap();
+    }
+
+    /// Audit du 2026-12-22, défaut C12 : une archive publiée sans `sets.json`
+    /// remplaçait la bonne base avant d'être jugée.
+    #[tokio::test]
+    async fn une_archive_sans_set_laisse_la_base_en_place() {
+        use zip::write::SimpleFileOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sources = tmp.path().join("sources");
+        std::fs::create_dir_all(&sources).unwrap();
+        let tronquee = sources.join("tronquee.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&tronquee).unwrap());
+        zip.start_file("individual/cards.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"[{"id":"c1","text":{"en":{"name":"Kuriboh"}},"images":[]}]"#)
+            .unwrap();
+        zip.finish().unwrap();
+
+        for via_fichier_temporaire in [true, false] {
+            let paths =
+                Paths::depuis_racine(tmp.path().join(format!("install-{via_fichier_temporaire}")));
+            initialiser(&paths, &Options::hors_ligne(archive(&sources)), None)
+                .await
+                .unwrap();
+            let mut options = Options::hors_ligne(&tronquee);
+            options.via_fichier_temporaire = via_fichier_temporaire;
+            let erreur = initialiser(&paths, &options, None).await.unwrap_err();
+            assert!(
+                erreur.to_string().contains("incomplète"),
+                "le message dit pourquoi : {erreur}"
+            );
+
+            let conn = ygo_db::connexion::ouvrir_lecture_seule(paths.cardinfo_db()).unwrap();
+            let compte = |table: &str| -> i64 {
+                conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |l| l.get(0))
+                    .unwrap()
+            };
+            assert_eq!(
+                (compte("cards"), compte("set_prints")),
+                (2, 4),
+                "la bonne base est toujours là (fichier temporaire : {via_fichier_temporaire})"
+            );
+            assert!(
+                !paths.bdd().join("cardinfo.db.nouvelle").exists(),
+                "le provisoire refusé est effacé"
+            );
+        }
     }
 
     #[tokio::test]

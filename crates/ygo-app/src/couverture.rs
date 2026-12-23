@@ -111,9 +111,7 @@ pub fn extension(url: &str) -> &'static str {
 /// Où la couverture d'un classeur doit atterrir.
 #[must_use]
 pub fn destination(paths: &Paths, code: &str, url: &str) -> PathBuf {
-    paths
-        .img_boosters()
-        .join(format!("{}{}", code.to_uppercase(), extension(url)))
+    paths.cover_ext(code, extension(url).trim_start_matches('.'))
 }
 
 /// Les visuels de set que Yugipedia héberge, par fréquence décroissante.
@@ -304,6 +302,10 @@ pub async fn telecharger(
             None => return Ok(None),
         },
     };
+    if !ygo_sources::http::hote_d_image(&adresse) {
+        tracing::warn!(url = %adresse, "couverture d'un hôte inconnu : pas demandée");
+        return Ok(None);
+    }
     let cible = destination(paths, code, &adresse);
 
     // Le quota est attendu par `get_ok`, avant chaque envoi — pas ici.
@@ -312,7 +314,9 @@ pub async fn telecharger(
     let Ok(reponse) = client.get_ok(&adresse).await else {
         return Ok(None);
     };
-    let Ok(octets) = reponse.bytes().await else {
+    let lecture =
+        ygo_sources::http::lire_corps(&adresse, reponse, ygo_sources::http::MAX_IMAGE).await;
+    let Ok(octets) = lecture else {
         return Ok(None);
     };
     // Même garde que pour les images de cartes : une page d'erreur rendue en

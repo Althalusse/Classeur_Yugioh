@@ -1,0 +1,11 @@
+# Ce que le code de l'application n'appelle pas directement.
+#
+# Une base SQLite peut venir d'un autre poste. `ygo_db::connexion` l'ouvre sans
+# laisser s'executer ce qu'elle contient (declencheurs, vues, clauses pieges) ;
+# une ouverture directe passerait a cote de ces protections. Le controle est
+# fait par clippy, donc par Verifier.ps1 et par la CI. Les tests en sont
+# dispenses, en tete de chaque crate.
+disallowed-methods = [
+    { path = "rusqlite::Connection::open", reason = "passer par ygo_db::connexion::ouvrir, ou ouvrir_directe pour ne pas passer en WAL" },
+    { path = "rusqlite::Connection::open_with_flags", reason = "passer par ygo_db::connexion::ouvrir_lecture_seule" },
+]

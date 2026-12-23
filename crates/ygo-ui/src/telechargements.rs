@@ -434,6 +434,15 @@ pub enum Evenement {
         /// Numéros déduits que Yugipedia a confirmés, ou corrigés d'après
         /// elle.
         confirmes: usize,
+        /// Classeurs auxquels Yugipedia proposait trop de numéros pour qu'on
+        /// les ajoute sans demander, et combien.
+        suspendus: Vec<(String, usize)>,
+    },
+    /// Les classeurs n'ont pas pu être copiés : le réalignement n'a pas eu
+    /// lieu.
+    NonSauvegardes {
+        /// Pourquoi.
+        raison: String,
     },
     /// Le contrôle complet est terminé.
     Controle {
@@ -498,7 +507,7 @@ impl Evenement {
             }
             Self::ImagesTirage { .. } => CODE_IMAGES_YUGIPEDIA,
             Self::Appli(_) => CODE_APPLI,
-            Self::NumerosAbsents { .. } => CODE_NUMEROS_ABSENTS,
+            Self::NumerosAbsents { .. } | Self::NonSauvegardes { .. } => CODE_NUMEROS_ABSENTS,
             Self::Controle { .. } => CODE_CONTROLE,
         }
     }
@@ -562,6 +571,8 @@ pub struct Etat {
     /// Distinct de `attente` : un classeur demandé mais **pas encore créé**
     /// y est aussi, et lui ne doit pas être confié au fil des images.
     attente_images: std::collections::BTreeSet<String>,
+    /// Ce qui attend d'être lu, du plus ancien au plus récent.
+    avis: Vec<Avis>,
     /// Tâches achevées du lot courant.
     faits: usize,
     /// L'utilisateur a écarté le bandeau — pour cette session seulement.
@@ -571,6 +582,29 @@ pub struct Etat {
     /// base périmée le reste.
     maj_ecartee: bool,
 }
+
+/// Ce qu'une passe a fait, ou n'a pas pu faire : reste à l'écran jusqu'à ce
+/// qu'on le ferme.
+///
+/// # Pourquoi — 2026-12-22
+///
+/// Le bilan du contrôle complet, celui du réalignement et la raison d'un échec
+/// étaient rédigés ([`Etat::dernier`]) mais montrés seulement au premier
+/// lancement : la bande de progression disparaît avec la tâche, et une mise à
+/// jour manquée ne disait rien. Un ajout suspendu ou une copie impossible
+/// ([`ygo_app::sauvegardes`]) ne peuvent pas se perdre ainsi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Avis {
+    /// La tâche — un nouvel avis de la même remplace le précédent.
+    pub code: String,
+    /// Le texte.
+    pub texte: String,
+    /// Demande-t-il qu'on s'en occupe ?
+    pub alerte: bool,
+}
+
+/// Combien d'avis restent à l'écran : au-delà, le plus ancien laisse sa place.
+const AVIS_MONTRES: usize = 5;
 
 /// L'étape en cours pour un classeur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -689,6 +723,7 @@ impl Etat {
             }
             Evenement::Cree { code, lignes } => {
                 self.creations.push(code.clone());
+                self.avis.retain(|a| a.code != *code);
                 self.dernier = Some(format!("{code} — classeur créé, {lignes} ligne(s)"));
             }
             Evenement::ImagesTirage {
@@ -717,11 +752,12 @@ impl Etat {
                 raretes,
                 deduits,
                 confirmes,
+                suspendus,
             } => {
                 self.en_cours.remove(CODE_NUMEROS_ABSENTS);
                 self.etape.remove(CODE_NUMEROS_ABSENTS);
                 let mut message = match (*numeros, *illustrations, *artworks) {
-                    (0, 0, 0) if *raretes == 0 && *confirmes == 0 => {
+                    (0, 0, 0) if *raretes == 0 && *confirmes == 0 && suspendus.is_empty() => {
                         "Classeurs vérifiés sur Yugipedia — rien à rattraper".to_owned()
                     }
                     (0, 0, 0) => "Classeurs vérifiés sur Yugipedia".to_owned(),
@@ -761,12 +797,25 @@ impl Etat {
                         " ; {introuvables} introuvable(s) dans la base, laissé(s) de côté"
                     ));
                 }
-                self.dernier = Some(message);
+                if !suspendus.is_empty() {
+                    message.push_str(&message_suspendus(suspendus));
+                }
+                self.aviser(CODE_NUMEROS_ABSENTS, message, !suspendus.is_empty());
+            }
+            Evenement::NonSauvegardes { raison } => {
+                self.en_cours.remove(CODE_NUMEROS_ABSENTS);
+                self.etape.remove(CODE_NUMEROS_ABSENTS);
+                let texte = format!(
+                    "Classeurs non vérifiés sur Yugipedia — leur copie de sécurité a échoué, \
+                     rien n'est modifié : {raison}"
+                );
+                self.aviser(CODE_NUMEROS_ABSENTS, texte, true);
             }
             Evenement::Controle { bilan } => {
                 self.en_cours.remove(CODE_CONTROLE);
                 self.etape.remove(CODE_CONTROLE);
-                self.dernier = Some(message_controle(bilan));
+                let alerte = bilan.as_ref().map_or(true, |b| !b.echecs.is_empty());
+                self.aviser(CODE_CONTROLE, message_controle(bilan), alerte);
             }
             Evenement::Appli(e) => self.appliquer_appli(e),
             Evenement::ImagesEnAttente { code } => {
@@ -787,7 +836,7 @@ impl Etat {
                 self.terminer(code);
                 self.en_cours.remove(code);
                 self.etape.remove(code);
-                self.dernier = Some(format!("{code} — {raison}"));
+                self.aviser(code, format!("{code} — {raison}"), true);
             }
             Evenement::Version { verdict } => {
                 self.version = Some(verdict.clone());
@@ -812,6 +861,7 @@ impl Etat {
             } => {
                 self.en_cours.remove(CODE_BASE);
                 self.etape.remove(CODE_BASE);
+                self.avis.retain(|a| a.code != CODE_BASE);
                 // Le verdict d'avant la mise à jour ne veut plus rien dire.
                 // Il est effacé ici plutôt que corrigé : le fil en redemande
                 // un au serveur, et un verdict deviné n'aurait aucune valeur.
@@ -1049,6 +1099,32 @@ impl Etat {
     #[must_use]
     pub fn dernier(&self) -> Option<&str> {
         self.dernier.as_deref()
+    }
+
+    /// Note une issue qui doit être lue. C'est aussi le [`Self::dernier`]
+    /// message.
+    fn aviser(&mut self, code: &str, texte: String, alerte: bool) {
+        self.dernier = Some(texte.clone());
+        self.avis.retain(|a| a.code != code);
+        if self.avis.len() >= AVIS_MONTRES {
+            self.avis.remove(0);
+        }
+        self.avis.push(Avis {
+            code: code.to_owned(),
+            texte,
+            alerte,
+        });
+    }
+
+    /// Ce qui attend d'être lu.
+    #[must_use]
+    pub fn avis(&self) -> &[Avis] {
+        &self.avis
+    }
+
+    /// Ferme tous les avis : ils ont été lus.
+    pub fn fermer_avis(&mut self) {
+        self.avis.clear();
     }
 
     /// Reprend la liste des classeurs créés, et la vide.
@@ -1509,7 +1585,8 @@ async fn passe_artworks(
     code: &str,
     raretes: &ygo_core::rarity::Priorites,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    ygo_app::creation::completer_artworks(paths, client, code, raretes).await?;
+    let mode = ygo_app::numeros_absents::Mode::Demande;
+    ygo_app::creation::completer_artworks(paths, client, code, raretes, mode).await?;
     Ok(())
 }
 
@@ -1796,9 +1873,13 @@ fn executer_maj(
                 tirages: bilan.comptages.tirages,
                 version: bilan.version,
             });
+            if let Err(raison) = bilan.sauvegarde {
+                signaler(Evenement::NonSauvegardes { raison });
+            }
             // Les numéros manquants que la mise à jour a rattrapés : le
             // bilan se lit dans la bande, les images suivent sur l'autre fil.
-            let numeros = bilan.numeros;
+            let mut numeros = bilan.numeros;
+            let touches = std::mem::take(&mut numeros.touches);
             if numeros.numeros > 0
                 || numeros.introuvables > 0
                 || numeros.illustrations > 0
@@ -1806,20 +1887,22 @@ fn executer_maj(
                 || numeros.raretes_ecartees > 0
                 || numeros.confirmes > 0
                 || numeros.renumerotes > 0
+                || !numeros.suspendus.is_empty()
             {
                 signaler(Evenement::NumerosAbsents {
                     numeros: numeros.numeros,
                     lignes: numeros.lignes,
-                    classeurs: numeros.touches.len(),
+                    classeurs: touches.len(),
                     introuvables: numeros.introuvables,
                     illustrations: numeros.illustrations,
                     artworks: numeros.artworks,
                     raretes: numeros.raretes_ecartees,
                     deduits: numeros.deduits,
                     confirmes: numeros.confirmes + numeros.renumerotes,
+                    suspendus: numeros.suspendus,
                 });
             }
-            confier_images(numeros.touches, images, signaler);
+            confier_images(touches, images, signaler);
             // Le nouveau verdict, SANS redemander au serveur.
             //
             // `maj` vient d'interroger `checkDBVer.php` pour écrire
@@ -1934,8 +2017,14 @@ fn travailler_donnees(fil: &Fil, commandes: &Receiver<Commande>, images: &Sender
                 confier_images(touches, images, &signaler);
             }
             Commande::NumerosAbsents { noter_version } => {
-                let echecs =
-                    numeros_absents_partout(&runtime, &paths, &client, &raretes, images, &signaler);
+                let echecs = numeros_absents_partout(
+                    (&runtime, &client),
+                    &paths,
+                    &raretes,
+                    !noter_version,
+                    images,
+                    &signaler,
+                );
                 if noter_version && echecs == 0 {
                     let config = ygo_core::config::Config::charger(paths.app_config());
                     if let Err(e) =
@@ -2023,16 +2112,39 @@ fn images_vers_yugipedia(
 /// artworks de ceux qui en ont besoin, puis confie au fil des images ceux qui
 /// ont changé (cf. `ygo_app::numeros_absents::partout`).
 ///
+/// Les classeurs sont copiés d'abord (`ygo_app::sauvegardes`) ; sans copie, rien
+/// n'est touché. `demande` : l'utilisateur a cliqué — la passe du premier
+/// démarrage, elle, ne fait pas d'ajout démesuré.
+///
 /// Rend le nombre de classeurs en échec.
 fn numeros_absents_partout(
-    runtime: &tokio::runtime::Runtime,
+    outils: (&tokio::runtime::Runtime, &ygo_sources::ClientHttp),
     paths: &Paths,
-    client: &ygo_sources::ClientHttp,
     raretes: &ygo_core::rarity::Priorites,
+    demande: bool,
     images: &Sender<CommandeImages>,
     signaler: &impl Fn(Evenement),
 ) -> usize {
-    let bilan = runtime.block_on(ygo_app::numeros_absents::partout(paths, client, raretes));
+    use ygo_app::numeros_absents::{partout, Mode};
+
+    let classeurs = paths.classeurs_existants().len();
+    if classeurs > 0 {
+        let motif = ygo_app::sauvegardes::Motif::Realignement;
+        if let Err(e) = ygo_app::sauvegardes::avant(paths, motif) {
+            tracing::error!(erreur = %e, "classeurs non sauvegardés — réalignement abandonné");
+            signaler(Evenement::NonSauvegardes {
+                raison: e.to_string(),
+            });
+            return classeurs;
+        }
+    }
+    let (runtime, client) = outils;
+    let mode = if demande {
+        Mode::Demande
+    } else {
+        Mode::Prudent
+    };
+    let bilan = runtime.block_on(partout(paths, client, raretes, mode));
     signaler(Evenement::NumerosAbsents {
         numeros: bilan.numeros,
         lignes: bilan.lignes,
@@ -2043,9 +2155,25 @@ fn numeros_absents_partout(
         raretes: bilan.raretes_ecartees,
         deduits: bilan.deduits,
         confirmes: bilan.confirmes + bilan.renumerotes,
+        suspendus: bilan.suspendus,
     });
     confier_images(bilan.touches, images, signaler);
     bilan.echecs
+}
+
+/// Ce que dit la bande quand des ajouts ont été suspendus — fonction pure.
+fn message_suspendus(suspendus: &[(String, usize)]) -> String {
+    let liste: Vec<String> = suspendus
+        .iter()
+        .map(|(code, n)| format!("{code} ({n})"))
+        .collect();
+    format!(
+        " ; À VÉRIFIER : Yugipedia propose trop d'ajouts d'un coup pour {} — aucun n'est fait. \
+         Regardez la page du set : si elle est juste, Options → « Compléter depuis Yugipedia » \
+         les ajoute, jusqu'à {} numéros",
+        liste.join(", "),
+        ygo_app::numeros_absents::NUMEROS_MAX
+    )
 }
 
 /// Le bilan du contrôle complet, dit en une phrase pour la bande.
@@ -2578,6 +2706,7 @@ mod tests {
             raretes: 0,
             deduits: 0,
             confirmes: 0,
+            suspendus: Vec::new(),
         });
         let dernier = etat.dernier().unwrap();
         assert!(
@@ -2603,6 +2732,7 @@ mod tests {
             raretes: 1,
             deduits: 0,
             confirmes: 0,
+            suspendus: Vec::new(),
         });
         let dernier = etat.dernier().unwrap();
         assert!(
@@ -2627,6 +2757,7 @@ mod tests {
             raretes: 0,
             deduits: 0,
             confirmes: 0,
+            suspendus: Vec::new(),
         });
         let dernier = etat.dernier().unwrap();
         assert!(
@@ -2651,6 +2782,7 @@ mod tests {
             raretes: 0,
             deduits: 30,
             confirmes: 0,
+            suspendus: Vec::new(),
         });
         let dernier = etat.dernier().unwrap();
         assert!(dernier.contains("30 numéro(s) ajouté(s)"), "{dernier}");
@@ -2665,6 +2797,7 @@ mod tests {
             raretes: 0,
             deduits: 0,
             confirmes: 30,
+            suspendus: Vec::new(),
         });
         let dernier = etat.dernier().unwrap();
         assert!(!dernier.contains("rien à rattraper"), "{dernier}");
@@ -2672,6 +2805,75 @@ mod tests {
             dernier.contains("30 numéro(s) déduit(s) désormais donné(s) par Yugipedia"),
             "{dernier}"
         );
+    }
+
+    /// Audit du 2026-12-22 : un ajout démesuré n'est pas fait, et la bande dit
+    /// quoi faire. Une copie impossible se dit aussi.
+    #[test]
+    fn un_ajout_suspendu_et_une_copie_impossible_se_disent() {
+        let mut etat = Etat::default();
+        etat.appliquer(&Evenement::NumerosAbsents {
+            numeros: 0,
+            lignes: 0,
+            classeurs: 0,
+            introuvables: 0,
+            illustrations: 0,
+            artworks: 0,
+            raretes: 0,
+            deduits: 0,
+            confirmes: 0,
+            suspendus: vec![("RA05".to_owned(), 1501)],
+        });
+        let dernier = etat.dernier().unwrap();
+        assert!(dernier.contains("RA05 (1501)"), "{dernier}");
+        assert!(dernier.contains("Compléter depuis Yugipedia"), "{dernier}");
+        assert!(!dernier.contains("rien à rattraper"), "{dernier}");
+        assert!(etat.avis()[0].alerte);
+
+        etat.appliquer(&Evenement::NonSauvegardes {
+            raison: "disque plein".to_owned(),
+        });
+        let dernier = etat.dernier().unwrap();
+        assert!(dernier.contains("rien n'est modifié"), "{dernier}");
+        assert!(dernier.contains("disque plein"), "{dernier}");
+        assert!(!etat.actif());
+        assert_eq!(etat.avis().len(), 1, "le nouvel avis remplace le précédent");
+    }
+
+    /// Un échec reste à l'écran jusqu'à ce qu'on le ferme ou que la tâche
+    /// aboutisse ; les images qui arrivent ne l'effacent pas.
+    #[test]
+    fn un_avis_reste_jusqu_a_ce_qu_on_le_ferme() {
+        let mut etat = Etat::default();
+        let echec = |code: &str| Evenement::Echec {
+            code: code.to_owned(),
+            raison: "archive incomplète".to_owned(),
+        };
+        etat.appliquer(&echec(CODE_BASE));
+        etat.appliquer(&Evenement::Fin {
+            code: "RA05".to_owned(),
+            reussies: 3,
+            echecs: 0,
+        });
+        assert_eq!(etat.avis().len(), 1);
+        assert!(etat.avis()[0].alerte && etat.avis()[0].texte.contains("archive incomplète"));
+        etat.appliquer(&Evenement::BaseTerminee {
+            cartes: 1,
+            tirages: 1,
+            version: None,
+        });
+        assert!(
+            etat.avis().is_empty(),
+            "la base est faite : l'échec est passé"
+        );
+
+        for n in 0..8 {
+            etat.appliquer(&echec(&format!("SET{n}")));
+        }
+        let codes: Vec<&str> = etat.avis().iter().map(|a| a.code.as_str()).collect();
+        assert_eq!(codes, ["SET3", "SET4", "SET5", "SET6", "SET7"]);
+        etat.fermer_avis();
+        assert!(etat.avis().is_empty());
     }
 
     /// Le bilan du contrôle dit ce qui a été corrigé, ce qui reste à revoir,

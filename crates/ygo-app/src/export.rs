@@ -176,6 +176,9 @@ pub struct Possedee {
 /// assert_eq!(traduire_code("RA02-EN001", Langue::Francais), "RA02-FR001");
 /// assert_eq!(traduire_code("LDK2-ENJ01", Langue::Francais), "LDK2-FRJ01");
 /// assert_eq!(traduire_code("LOCH-JP001", Langue::Francais), "LOCH-JP001");
+/// // Un numéro abîmé sort tel quel, il n'arrête pas l'export.
+/// assert_eq!(traduire_code("RA05-EN001-EÉ1", Langue::Francais), "RA05-EN001-EÉ1");
+/// assert_eq!(traduire_code("RA05-É001", Langue::Francais), "RA05-É001");
 /// ```
 #[must_use]
 pub fn traduire_code(code: &str, langue: Langue) -> String {
@@ -189,7 +192,12 @@ pub fn traduire_code(code: &str, langue: Langue) -> String {
     if reste.len() < 3 {
         return code.to_owned();
     }
-    let (deux, suffixe) = reste.split_at(2);
+    // `get` et non `split_at(2)` : un numéro venu d'une source ouverte peut
+    // porter une lettre accentuée à cheval sur la coupure, et l'export entier
+    // s'arrêtait pour elle (audit du 2026-12-22, défaut C9).
+    let (Some(deux), Some(suffixe)) = (reste.get(..2), reste.get(2..)) else {
+        return code.to_owned();
+    };
     if !deux.chars().all(|c| c.is_ascii_alphabetic()) {
         return code.to_owned();
     }

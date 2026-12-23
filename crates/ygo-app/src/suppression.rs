@@ -79,6 +79,10 @@ impl Consequence {
 /// Lit la base **en lecture seule**. Un classeur illisible rend des compteurs
 /// à zéro plutôt qu'une erreur : on doit pouvoir supprimer un classeur
 /// corrompu, c'est même souvent la raison de le supprimer.
+///
+/// Une ligne marquée possédée sans quantité compte pour un exemplaire
+/// ([`crate::possession::exemplaires_sql`]) : elle ne doit pas passer pour
+/// « rien à perdre ».
 #[must_use]
 pub fn consequence(paths: &Paths, code: &str) -> Consequence {
     let code = code.trim().to_uppercase();
@@ -91,11 +95,14 @@ pub fn consequence(paths: &Paths, code: &str) -> Consequence {
     let Ok(conn) = ygo_db::connexion::ouvrir_lecture_seule(paths.classeur_db(&code)) else {
         return vide;
     };
+    let Ok(exemplaires) = crate::possession::exemplaires_sql(&conn) else {
+        return vide;
+    };
     conn.query_row(
-        "SELECT COUNT(*), \
-                COALESCE(SUM(CASE WHEN COALESCE(quantite, 0) > 0 THEN 1 ELSE 0 END), 0), \
-                COALESCE(SUM(COALESCE(quantite, 0)), 0) \
-         FROM cards",
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(e > 0), 0), COALESCE(SUM(e), 0) \
+               FROM (SELECT {exemplaires} AS e FROM cards)"
+        ),
         [],
         |l| {
             Ok(Consequence {
@@ -336,8 +343,11 @@ fn compter(base: &Path) -> (usize, i64) {
     let Ok(conn) = ygo_db::connexion::ouvrir_lecture_seule(base) else {
         return (0, 0);
     };
+    let Ok(exemplaires) = crate::possession::exemplaires_sql(&conn) else {
+        return (0, 0);
+    };
     conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(COALESCE(quantite, 0)), 0) FROM cards",
+        &format!("SELECT COUNT(*), COALESCE(SUM({exemplaires}), 0) FROM cards"),
         [],
         |l| Ok((l.get::<_, i64>(0)?.max(0) as usize, l.get(1)?)),
     )

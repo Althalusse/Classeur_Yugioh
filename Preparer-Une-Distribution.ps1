@@ -9,9 +9,10 @@
 #    se joint a la Release GitHub.
 #
 # 2. Publication\Classeur_Yugioh_v<version>_source.zip : le code a pousser sur
-#    le depot (GitHub Desktop). Exactement ce que le .gitignore laisse passer :
-#    jamais Application\ (vos classeurs), ni target\, ni Distribution\, ni le
-#    journal Construction_Projet_*.md, ni les dossiers _to_delete.
+#    le depot (GitHub Desktop). Seulement ce qui est nomme plus bas : jamais
+#    Application\ (vos classeurs), ni target\, ni Distribution\, ni le journal
+#    Construction_Projet_*.md. Ce qui n'est pas dans la liste est laisse de cote
+#    et affiche.
 #
 # Pourquoi si peu de fichiers dans la distribution : les tables de reference
 # (raretes, DDL, regles Scanflip) sont compilees DANS le binaire, et les polices
@@ -36,25 +37,42 @@ $version = (Select-String -Path (Join-Path $ici "Cargo.toml") -Pattern '^version
 # -----------------------------------------------------------------------------
 
 function Preparer-Archive-Source {
-    # Ce qui part sur le depot : les fichiers de la racine et cinq dossiers.
+    # Ce qui part sur le depot, et rien d'autre. Tout ce que contenait la racine
+    # partait auparavant : une note, un rapport ou un export de collection pose
+    # la se serait retrouve en ligne (audit du 2026-12-22). Un nouveau fichier du
+    # projet s'ajoute ici.
+    $racine = @(
+        ".gitignore", "Cargo.lock", "Cargo.toml", "clippy.toml", "Compiler.ps1",
+        "deny.toml", "Lancer.ps1", "LICENSE", "LISEZ-MOI.md", "Outils.ps1",
+        "Preparer-Une-Distribution.ps1", "README.md",
+        "Reprendre-Une-Collection.ps1", "rust-toolchain.toml", "Verifier.ps1"
+    )
     $dossiers = @(".cargo", ".github", "assets", "crates", "tests")
+    # Les sortes de fichiers que ces cinq dossiers contiennent.
+    $sortes = @(".csv", ".db", ".ico", ".json", ".md", ".png", ".rc", ".rgba",
+        ".rs", ".sql", ".toml", ".txt", ".yml")
     # Un chemin qui traverse l'un de ces dossiers ne part jamais.
     $exclus = @("_to_delete", "_a_supprimer", "target")
 
+    $manquants = @($racine | Where-Object {
+        -not (Test-Path -LiteralPath (Join-Path $ici $_) -PathType Leaf) })
+    if ($manquants.Count -gt 0) {
+        throw "fichier(s) du projet introuvable(s) : $($manquants -join ', ')"
+    }
+
     $fichiers = @()
-    $fichiers += Get-ChildItem -LiteralPath $ici -File -Force | Where-Object {
-        $_.Name -notlike "Construction_Projet_*" -and
-        $_.Extension -notin @(".zip", ".rar", ".7z", ".gz") -and
-        $_.Name -notlike "*.db-shm" -and $_.Name -notlike "*.db-wal"
+    $ecartes = @()
+    foreach ($f in Get-ChildItem -LiteralPath $ici -File -Force) {
+        if ($racine -contains $f.Name) { $fichiers += $f } else { $ecartes += $f }
     }
     foreach ($d in $dossiers) {
         $chemin = Join-Path $ici $d
         if (-not (Test-Path -LiteralPath $chemin)) { continue }
-        $fichiers += Get-ChildItem -LiteralPath $chemin -File -Recurse -Force | Where-Object {
-            $relatif = $_.FullName.Substring($ici.Length).TrimStart('\', '/')
+        foreach ($f in Get-ChildItem -LiteralPath $chemin -File -Recurse -Force) {
+            $relatif = $f.FullName.Substring($ici.Length).TrimStart('\', '/')
             $segments = $relatif -split '[\\/]'
-            -not ($segments | Where-Object { $exclus -contains $_ }) -and
-            $_.Name -notlike "*.db-shm" -and $_.Name -notlike "*.db-wal"
+            if ($segments | Where-Object { $exclus -contains $_ }) { continue }
+            if ($sortes -contains $f.Extension) { $fichiers += $f } else { $ecartes += $f }
         }
     }
 
@@ -81,6 +99,12 @@ function Preparer-Archive-Source {
     Write-Host ""
     Write-Host "Archive source prete : $archive" -ForegroundColor Green
     Write-Host ("  {0} fichiers, {1} Mo" -f $fichiers.Count, $taille)
+    if ($ecartes.Count -gt 0) {
+        Write-Host "  Laisses de cote, absents de la liste du script :" -ForegroundColor Yellow
+        foreach ($f in $ecartes) {
+            Write-Host ("    " + $f.FullName.Substring($ici.Length).TrimStart('\', '/'))
+        }
+    }
     Write-Host "  A extraire dans le depot local, puis commit et push (GitHub Desktop)." -ForegroundColor Cyan
 }
 

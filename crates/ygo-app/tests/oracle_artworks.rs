@@ -306,6 +306,7 @@ fn la_passe_rust_reproduit_le_diff_du_python() {
             flags: f.bilan.flags,
             reutilisees: f.bilan.reutilisees + gmr_empruntees(&f),
             absents: f.bilan.absents,
+            suspendues: 0,
         },
         "le bilan doit être celui du Python, aux emprunts GMR près"
     );

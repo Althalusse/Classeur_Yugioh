@@ -51,6 +51,7 @@ use ygo_core::paths::{code_de_classeur, Paths};
 use ygo_core::tri::cle_numero;
 
 use crate::error::{AppError, Result};
+use crate::numeros_absents::Mode;
 
 /// Moyenne de raretés par carte en dessous de laquelle les données locales
 /// sont jugées incomplètes (`SEUIL_AVG_RARETES_SUSPECT`).
@@ -528,6 +529,18 @@ fn lignes_d_un_set(
     Ok(lignes)
 }
 
+/// Le numéro d'une ligne tel que le classeur le garde
+/// ([`ygo_core::surete::numero_propre`]) — vide s'il n'en a pas la forme, comme
+/// pour un tirage sans numéro.
+///
+/// La base d'une installation d'avant la 2.0.21 porte encore les caractères
+/// invisibles de YGOJSON : ils ne passent plus dans les classeurs.
+fn numero(brut: &str) -> String {
+    ygo_core::surete::numero_propre(brut)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_default()
+}
+
 fn lire(
     conn: &Connection,
     sql: &str,
@@ -542,7 +555,7 @@ fn lire(
             Ok(l.get::<_, Option<String>>(i)?.unwrap_or_default())
         };
         lignes.push(LigneClasseur {
-            set_code: texte(0)?,
+            set_code: numero(&texte(0)?),
             rarity: texte(1)?,
             card_image_id: l.get(2)?,
             card_image_url: texte(3)?,
@@ -714,7 +727,7 @@ pub fn lignes_depuis_api(
                     .and_then(|id| noms_fr.get(&id))
                     .map(|n| (*n).to_owned())
                     .unwrap_or_default(),
-                set_code: tirage.set_code.clone(),
+                set_code: numero(&tirage.set_code),
                 rarity: tirage.set_rarity.clone(),
                 rarity_code: tirage.set_rarity_code.trim_matches(['(', ')']).to_owned(),
                 set_name: nom_set.to_owned(),
@@ -741,7 +754,18 @@ pub fn lignes_depuis_api(
 // Écriture du classeur
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Le classeur existe-t-il **et** contient-il au moins une carte ?
+/// Ce que contient la base d'un classeur, avant d'en créer un à sa place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EtatBase {
+    /// Pas de base, ou une base sans aucune carte : un dossier **résiduel**.
+    Vide,
+    /// Au moins une carte.
+    Peuplee,
+    /// Un fichier est là, mais il ne se lit pas — et voici pourquoi.
+    Illisible(String),
+}
+
+/// Lit l'état de la base d'un classeur.
 ///
 /// Portage de `classeur_db_est_peuple`. La nuance compte : un dossier
 /// **résiduel** — base absente, vide, ou fichiers WAL orphelins d'une
@@ -749,25 +773,39 @@ pub fn lignes_depuis_api(
 /// classeur. C'est ce qui permet de retélécharger un classeur juste après
 /// l'avoir supprimé.
 ///
-/// Toute erreur d'accès vaut `false` : base corrompue ou verrouillée, on
-/// considère qu'il n'y a rien à préserver.
-pub fn classeur_est_peuple(chemin_db: &Path) -> bool {
+/// # Illisible n'est pas vide — 2026-12-22
+///
+/// Le Python, et ce portage après lui, tenaient toute erreur d'accès pour « il
+/// n'y a rien à préserver » : une base abîmée ou verrouillée était effacée à la
+/// recréation, avec ce qu'elle disait des cartes possédées. Trouvé par l'audit,
+/// reproduit. L'erreur est désormais rendue, et [`creer`] met le classeur à la
+/// corbeille.
+#[must_use]
+pub fn etat_de_la_base(chemin_db: &Path) -> EtatBase {
     if !chemin_db.is_file() {
-        return false;
+        return EtatBase::Vide;
     }
-    let Ok(conn) = Connection::open(chemin_db) else {
-        return false;
+    let lire = || -> Result<bool> {
+        let conn = ygo_db::connexion::ouvrir_lecture_seule(chemin_db)?;
+        let a_la_table = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cards'")?
+            .exists([])?;
+        if !a_la_table {
+            return Ok(false);
+        }
+        Ok(conn.query_row("SELECT COUNT(*) FROM cards", [], |l| l.get::<_, i64>(0))? > 0)
     };
-    let a_la_table = conn
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cards'")
-        .and_then(|mut s| s.exists([]))
-        .unwrap_or(false);
-    if !a_la_table {
-        return false;
+    match lire() {
+        Ok(true) => EtatBase::Peuplee,
+        Ok(false) => EtatBase::Vide,
+        Err(e) => EtatBase::Illisible(e.to_string()),
     }
-    conn.query_row("SELECT COUNT(*) FROM cards", [], |l| l.get::<_, i64>(0))
-        .map(|n| n > 0)
-        .unwrap_or(false)
+}
+
+/// Le classeur existe-t-il **et** contient-il au moins une carte ?
+#[must_use]
+pub fn classeur_est_peuple(chemin_db: &Path) -> bool {
+    etat_de_la_base(chemin_db) == EtatBase::Peuplee
 }
 
 /// Crée la base d'un classeur et y insère les lignes.
@@ -792,7 +830,7 @@ pub fn ecrire_classeur(
     if let Some(parent) = chemin_db.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut conn = Connection::open(chemin_db)?;
+    let mut conn = ygo_db::connexion::ouvrir_directe(chemin_db)?;
     let tx = conn.transaction()?;
     ygo_db::schema::creer_tout(&tx, ygo_db::schema::DDL_CLASSEUR)?;
 
@@ -1060,6 +1098,10 @@ impl std::fmt::Debug for Greffons<'_> {
 /// ne doit en revanche pas bloquer : il est purgé, puis recréé. C'est ce qui
 /// permet de retélécharger un classeur juste après l'avoir supprimé.
 ///
+/// Un classeur **illisible** n'est ni l'un ni l'autre ([`EtatBase`]) : il part
+/// à la corbeille, d'où l'on peut le reprendre. S'il ne peut pas y aller — une
+/// autre fenêtre le tient ouvert —, rien n'est créé.
+///
 /// Le code désigne donc un dossier qu'on efface. Un code qui n'en est pas un
 /// ([`code_de_classeur`]) est refusé avant de toucher au disque : `..`, venu
 /// d'une source en ligne ou d'un CSV importé, effaçait tout `bdd/`.
@@ -1080,13 +1122,22 @@ pub async fn creer(
 
     // ── Court-circuit et purge ──────────────────────────────────────────
     if dossier.exists() {
-        if classeur_est_peuple(&chemin_db) {
-            return Ok(Issue::DejaExistant);
-        }
-        if let Err(e) = std::fs::remove_dir_all(&dossier) {
-            // Le Python journalise et continue : `create_dir_all` plus bas
-            // réussira si le dossier est simplement vide.
-            tracing::warn!(classeur = %code, erreur = %e, "purge du dossier résiduel impossible");
+        match etat_de_la_base(&chemin_db) {
+            EtatBase::Peuplee => return Ok(Issue::DejaExistant),
+            EtatBase::Illisible(raison) => {
+                let horodatage = crate::suppression::horodatage_maintenant();
+                let ou = crate::suppression::vers_corbeille(paths, &code, &horodatage)?;
+                tracing::warn!(classeur = %code, raison = %raison, corbeille = %ou.display(),
+                    "classeur illisible mis à la corbeille avant d'être recréé");
+            }
+            EtatBase::Vide => {
+                if let Err(e) = std::fs::remove_dir_all(&dossier) {
+                    // Le Python journalise et continue : `create_dir_all` plus
+                    // bas réussira si le dossier est simplement vide.
+                    tracing::warn!(classeur = %code, erreur = %e,
+                        "purge du dossier résiduel impossible");
+                }
+            }
         }
     }
 
@@ -1224,7 +1275,7 @@ pub async fn creer(
     // jamais les tirages qu'elle ajoute.
     let mut ecrites = ecrites;
     let artworks = if avec_artworks {
-        match completer_artworks(paths, client, &code, &reference).await {
+        match completer_artworks(paths, client, &code, &reference, Mode::Demande).await {
             Ok(apres) => {
                 ecrites = ecrites.saturating_sub(apres.fantomes_retires);
                 Artworks::Faite(apres.bilan)
@@ -1325,7 +1376,7 @@ async fn creer_depuis_yugipedia(
     poser_images_tirage(paths, code, &reference);
     let mut ecrites = bilan.lignes();
     let artworks = if avec_artworks {
-        match completer_artworks(paths, client, code, &reference).await {
+        match completer_artworks(paths, client, code, &reference, Mode::Demande).await {
             Ok(apres) => {
                 ecrites = ecrites.saturating_sub(apres.fantomes_retires);
                 Artworks::Faite(apres.bilan)
@@ -1363,7 +1414,7 @@ fn consigner_second_passage(
     ecarts.fantomes.extend(bilan.ecartees.iter().cloned());
     // Connexion simple, pour la même raison qu'au-dessus : pas de `-wal`
     // laissé derrière sur un classeur qu'on vient de refermer.
-    let consigne = Connection::open(chemin_db)
+    let consigne = ygo_db::connexion::ouvrir_directe(chemin_db)
         .map_err(AppError::from)
         .and_then(|conn| {
             ecarts.inconnues = crate::raretes::analyser(&conn, reference)?.inconnues;
@@ -1510,6 +1561,10 @@ pub struct ApresArtworks {
 /// lieu des 62 de Yugipedia, exactement comme avant le correctif. Les deux
 /// gestes sont ici réunis pour que le chemin ne puisse plus se scinder.
 ///
+/// `mode` borne ce que la page Yugipedia peut faire ajouter
+/// ([`Mode`]) : `Demande` à la création, `Prudent`
+/// quand la passe suit une mise à jour que personne n'a demandée.
+///
 /// # Errors
 ///
 /// Rend une erreur si la passe artworks échoue. Le rattrapage, lui, ne fait
@@ -1519,11 +1574,12 @@ pub async fn completer_artworks(
     client: &ygo_sources::ClientHttp,
     code: &str,
     reference: &ygo_core::rarity::Priorites,
+    mode: Mode,
 ) -> Result<ApresArtworks> {
     // Les numéros que YGOJSON a perdus, AVANT la passe : une fois créés, ils
     // reçoivent leurs images de tirage comme les autres (cf.
     // `numeros_absents`). Leur échec ne coûte pas la passe.
-    match crate::numeros_absents::completer(paths, client, code, reference, true).await {
+    match crate::numeros_absents::completer(paths, client, code, reference, mode).await {
         Ok(crate::numeros_absents::Issue::Fait(b)) if !b.ajouts.is_empty() => {
             tracing::info!(classeur = %code, numeros = b.ajouts.len(), lignes = b.lignes(),
                 "numéros absents de la base ajoutés depuis la Set list");
@@ -1536,7 +1592,7 @@ pub async fn completer_artworks(
     let chemin_db = chemin_db.as_path();
     let (mut bilan, replis) = {
         let conn = ygo_db::connexion::ouvrir(chemin_db)?;
-        match crate::artworks::passe(&conn, client, "", reference).await? {
+        match crate::artworks::passe(&conn, client, "", reference, mode).await? {
             crate::artworks::Issue::Fait { bilan, replis, .. } => (bilan, replis),
             crate::artworks::Issue::ClasseurVide => {
                 return Err(AppError::Creation(
@@ -2672,6 +2728,34 @@ mod tests {
             Issue::Cree { .. }
         ));
         assert_eq!(compter(&paths.classeur_db("RA05")), 4);
+    }
+
+    /// Audit du 2026-12-22 : une base abîmée passait pour vide, et ce qu'elle
+    /// disait des cartes possédées était effacé avec elle.
+    #[test]
+    fn un_classeur_illisible_part_a_la_corbeille_avant_d_etre_recree() {
+        let (_d, paths) = installation(2, 2);
+        let db = paths.classeur_db("RA05");
+        std::fs::create_dir_all(paths.dossier_classeur("RA05")).unwrap();
+        assert_eq!(etat_de_la_base(&db), EtatBase::Vide);
+        let abimee = b"SQLite format 3\0 et puis plus rien de lisible, mais tout de meme la";
+        std::fs::write(&db, abimee).unwrap();
+        assert!(matches!(etat_de_la_base(&db), EtatBase::Illisible(_)));
+        assert!(!classeur_est_peuple(&db));
+
+        let issue = creer_local(&paths, "RA05", &Greffons::default()).unwrap();
+        assert!(matches!(issue, Issue::Cree { .. }));
+        assert_eq!(compter(&db), 4, "le classeur est neuf");
+        let gardes: Vec<_> = std::fs::read_dir(crate::suppression::corbeille(&paths))
+            .unwrap()
+            .map(|e| e.unwrap().path().join("RA05.db"))
+            .collect();
+        assert_eq!(gardes.len(), 1);
+        assert_eq!(
+            std::fs::read(&gardes[0]).unwrap(),
+            abimee,
+            "rien n'est perdu"
+        );
     }
 
     #[test]

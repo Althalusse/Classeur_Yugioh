@@ -174,18 +174,18 @@ pub fn cle_de_tri(a: &Anomalie) -> (String, String, u32, String, String) {
         .missing_set_code
         .rsplit_once('-')
         .map_or(a.missing_set_code.as_str(), |(_, s)| s);
-    // Les deux premières lettres sont le code-langue Konami.
-    let apres_langue = if suffixe.len() >= 2 && suffixe[..2].chars().all(|c| c.is_ascii_uppercase())
-    {
-        &suffixe[2..]
-    } else {
-        suffixe
+    // Les deux premières lettres sont le code-langue Konami. `get` et non
+    // `[..2]` : couper une lettre accentuée en deux fermait l'écran (audit du
+    // 2026-12-22, défaut C10).
+    let apres_langue = match (suffixe.get(..2), suffixe.get(2..)) {
+        (Some(deux), Some(reste)) if deux.chars().all(|c| c.is_ascii_uppercase()) => reste,
+        _ => suffixe,
     };
     let lettres: String = apres_langue
         .chars()
         .take_while(char::is_ascii_uppercase)
         .collect();
-    let chiffres = &apres_langue[lettres.len()..];
+    let chiffres = apres_langue.get(lettres.len()..).unwrap_or_default();
     let numero = if !chiffres.is_empty() && chiffres.chars().all(|c| c.is_ascii_digit()) {
         chiffres.parse().unwrap_or(0)
     } else {
@@ -1157,11 +1157,14 @@ pub fn annuler(paths: &Paths, anomalie: &Anomalie) -> Result<bool> {
     // La ligne n'est retirée que si elle n'a rien à perdre : une quantité
     // saisie depuis la correction est le signe que l'utilisateur possède
     // vraiment cet artwork. Le Python ne s'en protégeait pas.
+    let possedee = crate::possession::condition_possedee(&conn)?;
     let efface = match (anomalie.image_id, anomalie.image_url.as_str()) {
         (Some(id), _) => conn.execute(
-            "DELETE FROM cards
-              WHERE name = ?1 AND set_code = ?2 AND rarity = ?3 AND card_image_id = ?4
-                AND COALESCE(quantite, 0) = 0",
+            &format!(
+                "DELETE FROM cards
+                  WHERE name = ?1 AND set_code = ?2 AND rarity = ?3 AND card_image_id = ?4
+                    AND NOT {possedee}"
+            ),
             rusqlite::params![
                 anomalie.nom,
                 anomalie.missing_set_code,
@@ -1170,9 +1173,11 @@ pub fn annuler(paths: &Paths, anomalie: &Anomalie) -> Result<bool> {
             ],
         )?,
         (None, url) if !url.is_empty() => conn.execute(
-            "DELETE FROM cards
-              WHERE name = ?1 AND set_code = ?2 AND rarity = ?3 AND card_image_url = ?4
-                AND COALESCE(quantite, 0) = 0",
+            &format!(
+                "DELETE FROM cards
+                  WHERE name = ?1 AND set_code = ?2 AND rarity = ?3 AND card_image_url = ?4
+                    AND NOT {possedee}"
+            ),
             rusqlite::params![
                 anomalie.nom,
                 anomalie.missing_set_code,
@@ -1525,6 +1530,21 @@ mod tests {
         let mut bancal = vec![fabrique("PROMO", "Common", "P")];
         trier(&mut bancal);
         assert_eq!(cle_de_tri(&bancal[0]).2, 0);
+
+        // Audit du 2026-12-22, défaut C10 : une lettre accentuée à cheval sur
+        // la coupure du code-langue fermait l'écran.
+        for code in [
+            "RA05-EÉ1",
+            "RA05-É",
+            "RA05-éé01",
+            "RA05-ENÉ01",
+            "RA05-",
+            "É",
+        ] {
+            assert_eq!(cle_de_tri(&fabrique(code, "Common", "X")).2, 0, "{code}");
+        }
+        // Le caractère invisible de `MB01`, tel que la base réelle le porte.
+        let _ = cle_de_tri(&fabrique("MB01-EN012\u{202c}", "Common", "X"));
     }
 
     /// Une installation jetable : une `cardinfo.db` minimale et un classeur

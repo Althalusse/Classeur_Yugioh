@@ -193,9 +193,8 @@ fn mois(nom: &str) -> Option<u8> {
 ///
 /// Si Yugipedia ne répond pas, ou d'une réponse illisible.
 pub async fn lire(client: &crate::http::ClientHttp) -> crate::error::Result<Vec<SetChronologie>> {
-    Ok(super::artwork::html_page(client, PAGE)
+    Ok(super::artwork::analyser_html(client, PAGE, sets_ocg)
         .await?
-        .map(|page| sets_ocg(&page))
         .unwrap_or_default())
 }
 

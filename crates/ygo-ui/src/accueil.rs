@@ -102,7 +102,7 @@ pub fn inscrire(image: (u32, u32), zone: (f32, f32)) -> (f32, f32) {
 
 /// Une couverture chargée : ses octets, et ce qu'elle mesure.
 ///
-/// La taille est lue à part, par `image::image_dimensions`, qui ne décode que
+/// La taille est lue à part, par [`crate::images::dimensions`], qui ne décode que
 /// l'en-tête. C'est elle qui permet à [`inscrire`] de faire son calcul avant
 /// qu'egui n'ait décodé quoi que ce soit — sans quoi la première image
 /// s'afficherait avec une géométrie, et la seconde avec une autre.
@@ -496,8 +496,15 @@ fn charger_couvertures(classeurs: &[Classeur]) -> HashMap<String, Couverture> {
         .filter_map(|c| {
             let chemin = c.couverture.as_ref()?;
             let octets = std::fs::read(chemin).ok()?;
-            // `image_dimensions` ne lit que l'en-tête.
-            let taille = image::image_dimensions(chemin).unwrap_or((0, 0));
+            // Une couverture que la carte graphique refuserait fermait
+            // l'application à **chaque** lancement (audit du 2026-12-22, défaut
+            // C6) : elle vaut une couverture absente. Une image illisible suit
+            // le même chemin : egui ne saurait pas l'afficher non plus.
+            let Some(taille) = crate::images::dimensions(&octets) else {
+                tracing::warn!(fichier = %chemin.display(),
+                    "couverture illisible ou démesurée, ignorée");
+                return None;
+            };
             Some((
                 c.code.clone(),
                 Couverture {
@@ -1183,7 +1190,12 @@ impl EcranAccueil {
         // paysage.
         let (rect, _) = ui.allocate_exact_size(zone, egui::Sense::hover());
 
-        let Some(couverture) = self.couvertures.get(&classeur.code) else {
+        let cote_max = crate::images::cote_accepte(ui.ctx());
+        let Some(couverture) = self
+            .couvertures
+            .get(&classeur.code)
+            .filter(|c| c.taille.0.max(c.taille.1) <= cote_max)
+        else {
             ui.painter()
                 .rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
             ui.painter().text(

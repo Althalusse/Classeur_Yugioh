@@ -362,12 +362,13 @@ pub fn ecarter_fantomes_en_base(
     // Connexion **simple**, sans les pragmas WAL : le classeur vient d'être
     // écrit et refermé, et une connexion WAL y laisserait un `-wal` orphelin.
     // C'est le test de purge des dossiers résiduels qui l'a dit, deux fois.
-    let mut conn = Connection::open(chemin_db)?;
+    let mut conn = ygo_db::connexion::ouvrir_directe(chemin_db)?;
     let lignes: Vec<LigneEnBase> = {
-        let mut requete = conn.prepare(
+        let mut requete = conn.prepare(&format!(
             "SELECT rowid, COALESCE(set_code,''), COALESCE(name,''), COALESCE(rarity,''), \
-                    card_image_id, COALESCE(quantite, 0) FROM cards",
-        )?;
+                    card_image_id, {} FROM cards",
+            crate::possession::exemplaires_sql(&conn)?
+        ))?;
         requete
             .query_map([], |l| {
                 Ok(LigneEnBase {
@@ -412,22 +413,36 @@ pub fn ecarter_fantomes_en_base(
         if ligne.quantite > 0 {
             bilan.gardees.push(fantome);
         } else {
-            a_supprimer.push(ligne.rowid);
-            bilan.ecartees.push(fantome);
+            a_supprimer.push((ligne.rowid, fantome));
         }
     }
-
-    if !a_supprimer.is_empty() {
-        let transaction = conn.transaction()?;
-        {
-            let mut suppression = transaction.prepare("DELETE FROM cards WHERE rowid = ?1")?;
-            for rowid in &a_supprimer {
-                suppression.execute([rowid])?;
-            }
-        }
-        transaction.commit()?;
-    }
+    retirer_fantomes(&mut conn, a_supprimer, &mut bilan)?;
     Ok(bilan)
+}
+
+/// Retire des fantômes en une transaction, et les range dans le bilan selon ce
+/// qu'il est **réellement** advenu d'eux : une ligne devenue possédée entre la
+/// lecture et l'effacement est gardée, et se dit gardée.
+fn retirer_fantomes(
+    conn: &mut Connection,
+    a_supprimer: Vec<(i64, Fantome)>,
+    bilan: &mut BilanSecondPassage,
+) -> Result<()> {
+    if a_supprimer.is_empty() {
+        return Ok(());
+    }
+    let rowids: Vec<i64> = a_supprimer.iter().map(|(rowid, _)| *rowid).collect();
+    let transaction = conn.transaction()?;
+    let retirees = crate::possession::retirer_lignes(&transaction, &rowids)?;
+    transaction.commit()?;
+    for (rowid, fantome) in a_supprimer {
+        if retirees.contains(&rowid) {
+            bilan.ecartees.push(fantome);
+        } else {
+            bilan.gardees.push(fantome);
+        }
+    }
+    Ok(())
 }
 
 /// Ce que le second passage a trouvé sur le classeur écrit.
@@ -588,10 +603,11 @@ pub fn numeros_a_juger(lignes: &[LigneAJuger], reference: &Priorites) -> BTreeSe
 ///
 /// Si le classeur ne se lit pas.
 pub fn lignes_a_juger(conn: &Connection) -> Result<Vec<LigneAJuger>> {
-    let mut q = conn.prepare(
+    let mut q = conn.prepare(&format!(
         "SELECT rowid, COALESCE(set_code, ''), COALESCE(name, ''), COALESCE(rarity, ''), \
-                COALESCE(quantite, 0) FROM cards",
-    )?;
+                {} FROM cards",
+        crate::possession::exemplaires_sql(conn)?
+    ))?;
     let lignes = q
         .query_map([], |l| {
             Ok(LigneAJuger {
@@ -642,28 +658,19 @@ pub fn retirer_non_attestees(
     verdict: &NonAttestees,
     reference: &Priorites,
 ) -> Result<BilanSecondPassage> {
-    let bilan = BilanSecondPassage {
-        ecartees: verdict.a_retirer.iter().map(|(_, f)| f.clone()).collect(),
+    let mut bilan = BilanSecondPassage {
+        ecartees: Vec::new(),
         gardees: verdict.gardees.clone(),
     };
     let mut ecarts = crate::classeur::ecarts_du_classeur(chemin_db).unwrap_or_default();
     // Rien à retirer, rien à signaler, et rien de signalé à effacer.
-    if bilan.vide() && ecarts.a_verifier.is_empty() {
+    if verdict.a_retirer.is_empty() && bilan.vide() && ecarts.a_verifier.is_empty() {
         return Ok(bilan);
     }
     // Connexion simple, comme le second passage : pas de `-wal` laissé
     // derrière un classeur fermé.
-    let mut conn = Connection::open(chemin_db)?;
-    if !verdict.a_retirer.is_empty() {
-        let transaction = conn.transaction()?;
-        {
-            let mut suppression = transaction.prepare("DELETE FROM cards WHERE rowid = ?1")?;
-            for (rowid, _) in &verdict.a_retirer {
-                suppression.execute([rowid])?;
-            }
-        }
-        transaction.commit()?;
-    }
+    let mut conn = ygo_db::connexion::ouvrir_directe(chemin_db)?;
+    retirer_fantomes(&mut conn, verdict.a_retirer.clone(), &mut bilan)?;
     if ecarts.quand.is_empty() {
         ecarts.quand = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     }
@@ -813,7 +820,7 @@ pub fn harmoniser_noms_regionaux(chemin_db: &Path, reference: &Priorites) -> Res
     let ecarts = crate::classeur::ecarts_du_classeur(chemin_db);
     // Connexion simple, comme le second passage : pas de `-wal` laissé
     // derrière un classeur fermé.
-    let mut conn = Connection::open(chemin_db)?;
+    let mut conn = ygo_db::connexion::ouvrir_directe(chemin_db)?;
     let colonnes = ygo_db::migrations::colonnes(&conn, "cards")?;
     let colonne = |nom: &str| {
         if colonnes.iter().any(|c| c == nom) {
@@ -831,7 +838,8 @@ pub fn harmoniser_noms_regionaux(chemin_db: &Path, reference: &Priorites) -> Res
         "SELECT rowid, COALESCE(set_code, ''), COALESCE(rarity, ''), {}, {} \
          FROM cards WHERE rarity IN ({marques})",
         colonne("extended_art"),
-        colonne("quantite"),
+        // Une colonne de possession absente n'est pas « zéro exemplaire ».
+        crate::possession::exemplaires_sql(&conn)?,
     );
     let lignes: Vec<LigneRegionale> = {
         let mut requete = conn.prepare(&sql)?;
@@ -857,11 +865,8 @@ pub fn harmoniser_noms_regionaux(chemin_db: &Path, reference: &Priorites) -> Res
             for (rowid, _, apres) in &plan.renommees {
                 renommer.execute((apres, rowid))?;
             }
-            let mut retirer = transaction.prepare("DELETE FROM cards WHERE rowid = ?1")?;
-            for rowid in &plan.retirees {
-                retirer.execute([rowid])?;
-            }
         }
+        crate::possession::retirer_lignes(&transaction, &plan.retirees)?;
         transaction.commit()?;
     }
     if let Some(mut ecarts) = ecarts {
@@ -1563,6 +1568,39 @@ mod tests {
             1,
             "consignée une fois"
         );
+    }
+
+    /// Audit du 2026-12-22 : la quantité est saisie **pendant** que Yugipedia
+    /// répond, après le jugement. La ligne reste, et se dit gardée.
+    #[test]
+    fn une_quantite_saisie_pendant_le_jugement_garde_la_ligne() {
+        let (_tmp, chemin) = classeur_ecrit(&[
+            ("RA05-EN136", "Ultra Rare", Some(69_272_449), 1),
+            ("RA05-EN136", "force-SMW", Some(69_272_449), 0),
+            ("RA05-EN136", "Starlight Rare", Some(69_272_449), 0),
+        ]);
+        let o = options_ra05();
+        let verdict = {
+            let conn = ygo_db::connexion::ouvrir_lecture_seule(&chemin).unwrap();
+            let lignes = lignes_a_juger(&conn).unwrap();
+            non_attestees(&lignes, &deux_raretes(), &deux_raretes(), &o)
+        };
+        assert_eq!(verdict.a_retirer.len(), 1);
+        ygo_db::connexion::ouvrir(&chemin)
+            .unwrap()
+            .execute(
+                "UPDATE cards SET quantite = 1, possessed = 1 WHERE rarity = 'force-SMW'",
+                [],
+            )
+            .unwrap();
+
+        let bilan = retirer_non_attestees(&chemin, &verdict, &o).unwrap();
+        assert!(bilan.ecartees.is_empty(), "{bilan:?}");
+        assert_eq!(bilan.gardees.len(), 1);
+        assert_eq!(raretes_de(&chemin).len(), 3, "rien n'a été supprimé");
+        let ecarts = crate::classeur::ecarts_du_classeur(&chemin).unwrap();
+        assert_eq!(ecarts.a_verifier.len(), 1, "elle est à vérifier");
+        assert!(ecarts.fantomes.is_empty(), "et n'est pas dite retirée");
     }
 
     /// La liste « à vérifier » est l'état du moment : une ligne possédée y

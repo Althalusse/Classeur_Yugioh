@@ -368,8 +368,11 @@ pub fn chercher_couverture(
     }
 
     if paths.img_small().is_dir() {
-        if let Some(id) = image_id {
-            let chemin = paths.img_small().join(format!("{id}.jpg"));
+        // Un identifiant est un nombre. La colonne d'un classeur SQLite accepte
+        // aussi du texte, et `\\serveur\x` deviendrait un chemin réseau, lu dès
+        // l'accueil (audit du 2026-12-22, piste V3).
+        if let Some(id) = image_id.and_then(|t| t.trim().parse::<i64>().ok()) {
+            let chemin = paths.vignette(id);
             if chemin.is_file() {
                 return (Some(chemin), OrigineCouverture::Carte);
             }

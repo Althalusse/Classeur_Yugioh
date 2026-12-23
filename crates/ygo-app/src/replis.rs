@@ -39,6 +39,17 @@
 //! - la **détection** ([`detecter`]) pour ceux d'avant : un fichier nommé
 //!   `….png` d'après une adresse Yugipedia, mais dont le contenu est un JPEG —
 //!   le format des images YGOPRODeck. C'est la signature exacte des 27.
+//!
+//! # Rien hors de `img/` — audit du 2026-12-22
+//!
+//! Le registre dit quels fichiers **effacer**. Un `replis.json` repris avec
+//! l'installation d'un autre pouvait nommer n'importe quel fichier du poste :
+//! il disparaissait à la mise à jour suivante, sans question. Une destination
+//! ne passe plus que si c'est un chemin relatif fait de simples noms
+//! ([`ygo_core::surete::chemin_dans`]) ; le tri se fait à la lecture du
+//! registre ([`lire`]), avant tout accès au disque, et de nouveau au moment
+//! d'effacer. [`crate::adoption`] ne reprend plus ce fichier du tout : la
+//! détection retrouve ce qu'il contenait d'utile.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -52,7 +63,7 @@ use crate::error::Result;
 /// Une image servie par la source de repli.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Repli {
-    /// Le fichier, relatif au dossier `img/` quand il s'y trouve.
+    /// Le fichier, relatif au dossier `img/`, en `/`.
     pub destination: String,
     /// L'adresse de la source primaire, qui a échoué.
     pub url: String,
@@ -63,32 +74,46 @@ fn registre(paths: &Paths) -> PathBuf {
     paths.img().join("replis.json")
 }
 
-/// Le chemin tel qu'on le garde : relatif à `img/`, en `/`.
-fn relatif(paths: &Paths, chemin: &Path) -> String {
-    chemin
+/// Le chemin tel qu'on le garde : relatif à `img/`, en `/`. `None` pour un
+/// fichier qui n'est pas sous `img/`.
+fn relatif(paths: &Paths, chemin: &Path) -> Option<String> {
+    let texte = chemin
         .strip_prefix(paths.img())
-        .unwrap_or(chemin)
+        .ok()?
         .to_string_lossy()
-        .replace('\\', "/")
+        .replace('\\', "/");
+    absolu(paths, &texte).map(|_| texte)
 }
 
-/// Le chemin réel d'une destination gardée.
-fn absolu(paths: &Paths, destination: &str) -> PathBuf {
-    let chemin = Path::new(destination);
-    if chemin.is_absolute() {
-        chemin.to_path_buf()
-    } else {
-        paths.img().join(chemin)
-    }
+/// Le chemin réel d'une destination gardée — `None` si elle désigne autre
+/// chose qu'un fichier de `img/`.
+fn absolu(paths: &Paths, destination: &str) -> Option<PathBuf> {
+    ygo_core::surete::chemin_dans(&paths.img(), destination)
 }
 
 /// Le registre, vide s'il n'existe pas ou ne se lit pas.
+///
+/// Une entrée qui sortirait de `img/` est écartée et journalisée : elle ne
+/// vient pas de cette application.
 #[must_use]
 pub fn lire(paths: &Paths) -> Vec<Repli> {
-    std::fs::read(registre(paths))
+    let entrees: Vec<Repli> = std::fs::read(registre(paths))
         .ok()
         .and_then(|o| serde_json::from_slice(&o).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    entrees
+        .into_iter()
+        .filter(|r| {
+            let dedans = absolu(paths, &r.destination).is_some();
+            if !dedans {
+                tracing::warn!(
+                    destination = %r.destination,
+                    "entrée du registre des replis ignorée : elle sort de img/"
+                );
+            }
+            dedans
+        })
+        .collect()
 }
 
 fn ecrire(paths: &Paths, replis: &[Repli]) -> Result<()> {
@@ -121,7 +146,9 @@ pub fn consigner(paths: &Paths, nouveaux: &[(PathBuf, String)]) {
         .map(|r| (r.destination, r.url))
         .collect();
     for (destination, url) in nouveaux {
-        tous.insert(relatif(paths, destination), url.clone());
+        if let Some(destination) = relatif(paths, destination) {
+            tous.insert(destination, url.clone());
+        }
     }
     let replis: Vec<Repli> = tous
         .into_iter()
@@ -183,10 +210,9 @@ pub fn detecter(paths: &Paths) -> Result<Vec<Repli>> {
                 _ => paths.img().join(&code).join(&nom),
             };
             if destination.is_file() && est_jpeg(&destination) {
-                trouves.push(Repli {
-                    destination: relatif(paths, &destination),
-                    url,
-                });
+                if let Some(destination) = relatif(paths, &destination) {
+                    trouves.push(Repli { destination, url });
+                }
             }
         }
     }
@@ -296,7 +322,12 @@ pub fn rouvrir(
         if yugipedia {
             bilan.presents += 1;
         }
-        let fichier = absolu(paths, &r.destination);
+        // Le dernier contrôle avant d'effacer : `replis` peut venir d'ailleurs
+        // que de `lire`.
+        let Some(fichier) = absolu(paths, &r.destination) else {
+            tracing::warn!(destination = %r.destination, "repli hors de img/ : rien n'est effacé");
+            continue;
+        };
         if fichier.is_file() {
             match std::fs::remove_file(&fichier) {
                 Ok(()) => bilan.effaces += 1,
@@ -497,6 +528,57 @@ mod tests {
             adresses(&paths.classeur_db("LOCR-JP"))[0],
             (1, URL_YP.to_owned())
         );
+    }
+
+    /// Audit du 2026-12-22, défaut C1 : un registre piégé faisait effacer des
+    /// fichiers en dehors de l'application.
+    #[test]
+    fn un_registre_piege_n_efface_rien_hors_des_images() {
+        let (tmp, paths) = installation();
+        let dehors = tempfile::tempdir().unwrap();
+        let photo = dehors.path().join("photo.jpg");
+        std::fs::write(&photo, b"irremplacable").unwrap();
+        let reglages = tmp.path().join("bdd").join("app_config.json");
+        std::fs::write(&reglages, b"{}").unwrap();
+        let image = paths.img_small().join("A.png");
+        std::fs::write(&image, b"image").unwrap();
+
+        // D'une autre source que Yugipedia : rouvert sans vérification.
+        let entree = |destination: &str| Repli {
+            destination: destination.to_owned(),
+            url: "https://ailleurs.tld/x.png".to_owned(),
+        };
+        let pieges = vec![
+            entree(photo.to_str().unwrap()),
+            entree("../bdd/app_config.json"),
+            entree("small/../../bdd/app_config.json"),
+            entree(r"..\bdd\app_config.json"),
+            entree(r"C:\Users\x\photo.jpg"),
+            entree(r"C:photo.jpg"),
+            entree(r"\\serveur\partage\photo.jpg"),
+            entree("small/A.png"),
+        ];
+        ecrire(&paths, &pieges).unwrap();
+        assert_eq!(lire(&paths), vec![entree("small/A.png")]);
+
+        // Même en contournant la lecture, rien ne sort.
+        let mut bilan = Reprise::default();
+        rouvrir(&paths, &pieges, &HashSet::new(), &mut bilan).unwrap();
+        assert_eq!(bilan.effaces, 1, "la seule image légitime");
+        assert!(!image.exists());
+        assert!(photo.exists(), "le fichier d'ailleurs est intact");
+        assert!(reglages.exists(), "les réglages aussi");
+    }
+
+    /// Un fichier qui n'est pas sous `img/` n'entre pas au registre.
+    #[test]
+    fn seul_un_fichier_des_images_est_consigne() {
+        let (tmp, paths) = installation();
+        consigner(
+            &paths,
+            &[(tmp.path().join("ailleurs.png"), "https://x.tld/a".into())],
+        );
+        assert!(lire(&paths).is_empty());
     }
 
     /// Une entrée du registre dont plus aucun classeur ne porte l'adresse

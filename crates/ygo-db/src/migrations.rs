@@ -13,10 +13,14 @@
 //!   `atk`, `def_val`, `level`, `attribute`, `race`, et les colonnes de
 //!   possession.
 //!
-//! Au démarrage, chaque classeur existant est ouvert et les colonnes manquantes
-//! sont ajoutées par `ALTER TABLE`. **L'ordre d'ajout compte** : il détermine
+//! Le Python ouvrait chaque classeur au démarrage et ajoutait les colonnes
+//! manquantes par `ALTER TABLE`. **L'ordre d'ajout compte** : il détermine
 //! l'ordre des colonnes d'une base migrée. Il est donc repris exactement dans
 //! l'ordre du dictionnaire Python.
+//!
+//! Ici, cette migration n'est **lancée nulle part** : chaque lecture demande
+//! les [`colonnes`] présentes et se passe de celles qui manquent. Elle reste
+//! portée et testée comme référence du format.
 //!
 //! Constat sur les données réelles : les 17 classeurs de la V1.0.3 sont déjà
 //! tous en 24 colonnes (`Migrations classeurs : 17 OK, 0 échec(s)` au journal).
@@ -85,11 +89,6 @@ pub fn ensure_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
         ajoutees.push(nom.to_owned());
     }
     Ok(ajoutees)
-}
-
-/// Applique [`ensure_columns`] à la table `cards`, cas d'usage courant.
-pub fn migrer_classeur(conn: &Connection) -> Result<Vec<String>> {
-    ensure_columns(conn, "cards")
 }
 
 fn table_existe(conn: &Connection, table: &str) -> Result<bool> {
@@ -164,7 +163,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         creer_tout(&conn, DDL_CLASSEUR).unwrap();
         assert!(
-            migrer_classeur(&conn).unwrap().is_empty(),
+            ensure_columns(&conn, "cards").unwrap().is_empty(),
             "le DDL de référence contient déjà les 16 colonnes requises"
         );
     }

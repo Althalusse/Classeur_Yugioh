@@ -1,11 +1,13 @@
-# Politique de licences — §3.8 du cahier des charges.
+# Politique de licences — §3.8 du cahier des charges — et failles connues des
+# dépendances (2026-12-22).
 #
 # Le projet est sous GNU GPL v3.0. Toute dépendance retenue doit être
 # compatible. `cargo deny check licenses` fait échouer la construction sur
-# toute licence non listée ici.
+# toute licence non listée ici, `cargo deny check advisories` sur toute faille
+# publiée qui touche une version figée dans Cargo.lock.
 #
 #     cargo install cargo-deny
-#     cargo deny check licenses
+#     cargo deny check licenses advisories
 
 [licenses]
 # Licences compatibles GPLv3 (permissives ou copyleft faible).
@@ -47,6 +49,18 @@ wildcards = "deny"
 
 [advisories]
 yanked = "deny"
+unmaintained = "all"
+# Quatre avis « plus maintenue », sans faille signalée : rien à corriger
+# aujourd'hui. À relire à chaque montée de version ; toute vraie faille fait
+# toujours échouer la CI. Les trois derniers viennent de `rfd`, les boîtes de
+# dialogue : leur version Linux seulement, l'exécutable Windows ne les contient
+# pas.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono : plus maintenue, aucune faille signalée" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant : réunie à zbus 6, attendue de rfd ; Linux seulement" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names : réunie à zbus 6, attendue de rfd ; Linux seulement" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive : réunie à zbus 6, attendue de rfd ; Linux seulement" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -1341,6 +1341,21 @@ pub async fn wikitext_page(
     client: &crate::http::ClientHttp,
     titre: &str,
 ) -> crate::error::Result<Option<String>> {
+    analyser_page(client, titre, |wikitext| Ok(wikitext.to_owned())).await
+}
+
+/// Le wikitext d'une page passé à `analyser` — la réponse n'est gardée en
+/// cache que si l'analyse aboutit
+/// ([`crate::http::ClientHttp::get_json_analyse`]). `None` pour une page vide.
+///
+/// # Errors
+///
+/// Celle du réseau, ou celle que rend `analyser`.
+pub(crate) async fn analyser_page<V>(
+    client: &crate::http::ClientHttp,
+    titre: &str,
+    analyser: impl Fn(&str) -> crate::error::Result<V>,
+) -> crate::error::Result<Option<V>> {
     #[derive(serde::Deserialize)]
     struct Reponse {
         #[serde(default)]
@@ -1357,17 +1372,27 @@ pub async fn wikitext_page(
         ("prop", "wikitext"),
         ("redirects", "1"),
     ]);
-    let reponse: Reponse = client.get_json(&url).await?;
-    Ok(reponse.parse.map(|c| c.wikitext).filter(|w| !w.is_empty()))
+    client
+        .get_json_analyse(&url, |reponse: Reponse| {
+            reponse
+                .parse
+                .map(|c| c.wikitext)
+                .filter(|w| !w.is_empty())
+                .map(|w| analyser(&w))
+                .transpose()
+        })
+        .await
 }
 
 /// HTML rendu d'une page, redirections suivies : ce que le lecteur voit,
 /// tableaux générés compris — la page « Set chronology »
-/// (`super::chronologie`, 2026-11-26).
-pub async fn html_page(
+/// (`super::chronologie`, 2026-11-26). Passé à `analyser` avant d'être gardé en
+/// cache, comme [`analyser_page`].
+pub(crate) async fn analyser_html<V>(
     client: &crate::http::ClientHttp,
     titre: &str,
-) -> crate::error::Result<Option<String>> {
+    analyser: impl Fn(&str) -> V,
+) -> crate::error::Result<Option<V>> {
     #[derive(serde::Deserialize)]
     struct Reponse {
         #[serde(default)]
@@ -1386,8 +1411,15 @@ pub async fn html_page(
         ("disableeditsection", "1"),
         ("disablelimitreport", "1"),
     ]);
-    let reponse: Reponse = client.get_json(&url).await?;
-    Ok(reponse.parse.map(|c| c.text).filter(|t| !t.is_empty()))
+    client
+        .get_json_analyse(&url, |reponse: Reponse| {
+            Ok(reponse
+                .parse
+                .map(|c| c.text)
+                .filter(|t| !t.is_empty())
+                .map(|t| analyser(&t)))
+        })
+        .await
 }
 
 /// Titres candidats de la page « Set Card Lists » d'un set.

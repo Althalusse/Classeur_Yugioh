@@ -39,6 +39,35 @@ pub enum DbError {
     #[error("schéma non conforme : {0} divergence(s)")]
     SchemaNonConforme(usize),
 
+    /// La base construite n'a pas de carte ou pas de tirage : l'archive reçue
+    /// était incomplète.
+    #[error(
+        "archive incomplète ({cartes} carte(s), {tirages} tirage(s)) — la base en place est gardée"
+    )]
+    BaseIncomplete {
+        /// Cartes insérées.
+        cartes: usize,
+        /// Tirages insérés.
+        tirages: usize,
+    },
+
+    /// Une table porte une clause que l'application n'écrit jamais, et qui
+    /// ferait effacer des lignes à la saisie.
+    #[error(
+        "{base} n'est pas un fichier fabriqué par l'application (table « {table} » : clause \
+         ON CONFLICT) — rien n'y est écrit"
+    )]
+    SchemaPiege {
+        /// Base concernée.
+        base: PathBuf,
+        /// Table concernée.
+        table: String,
+    },
+
+    /// La base est tenue par une autre écriture, et l'attente n'a pas suffi.
+    #[error("{0} est occupée par une autre opération — à refaire dans un instant")]
+    BaseOccupee(PathBuf),
+
     /// Un verrou de base a été empoisonné par la panique d'un autre fil.
     ///
     /// Ne devrait pas se produire : les crates métier interdisent `panic!`,

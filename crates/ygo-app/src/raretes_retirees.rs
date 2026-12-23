@@ -62,13 +62,12 @@ use ygo_core::config::{normaliser_raretes_retirees, Config};
 use ygo_core::paths::Paths;
 
 use crate::error::{AppError, Result};
+// Une ligne possédée garde sa case.
+use crate::possession::POSSEDEE;
 
 /// La clé de `meta` qui porte la liste d'un classeur — la même que dans
 /// `app_config.json`.
 pub const CLE: &str = "raretes_retirees";
-
-/// Une ligne possédée, en SQL : elle garde sa case.
-const POSSEDEE: &str = "(COALESCE(quantite, 0) > 0 OR COALESCE(possessed, 0) = 1)";
 
 /// La liste d'un classeur. Vide si la clé manque ou ne se lit pas : un
 /// classeur qui n'a rien retiré montre tout.
